@@ -296,7 +296,10 @@ async function showCard(lang, id) {
   const owned = (await db.getAll()).filter((e) => e.cardId === id);
   const ownedHere = owned.filter((e) => e.lang === lang).reduce((n, e) => n + e.qty, 0);
   const ownedOther = owned.filter((e) => e.lang !== lang).reduce((n, e) => n + e.qty, 0);
-  const variants = api.availableVariants(card);
+  // Variantes référencées d'abord ; les autres restent proposées car la base est parfois
+  // incomplète (ex. reverse de cartes japonaises).
+  const known = api.availableVariants(card);
+  const variants = [...known, ...Object.keys(api.VARIANTS).filter((v) => !known.includes(v))];
   const total = card.set?.cardCount?.official;
 
   body.innerHTML = `
@@ -326,7 +329,7 @@ async function showCard(lang, id) {
     <h3>Ajouter à la collection</h3>
     <form class="form" id="addForm">
       <div class="row">
-        <label>Variante<select class="input" name="variant">${variants.map((v) => `<option value="${v}">${api.VARIANTS[v]}</option>`).join('')}</select></label>
+        <label>Variante<select class="input" name="variant">${variants.map((v) => `<option value="${v}">${api.VARIANTS[v]}${known.includes(v) ? '' : ' (non référencée)'}</option>`).join('')}</select></label>
         <label>État<select class="input" name="condition">${Object.entries(CONDITIONS).map(([k, v]) => `<option value="${k}" ${k === 'NM' ? 'selected' : ''}>${v}</option>`).join('')}</select></label>
       </div>
       <div class="row">
