@@ -252,6 +252,19 @@ legend { font-size: 0.8rem; color: var(--muted); margin-bottom: 6px; }
 .toast.warn { background: var(--warn); color: #2a1a00; }
 .credits { margin-top: 24px; }
 
+/* Compte */
+.seg { display: grid; grid-template-columns: 1fr 1fr; gap: 4px; padding: 4px; margin-bottom: 12px; border-radius: 12px; background: var(--surface-2); }
+.seg button { min-height: 38px; border: 0; border-radius: 9px; background: none; color: var(--muted); font: inherit; font-weight: 600; cursor: pointer; }
+.seg button.active { background: var(--bg); color: var(--text); }
+#accountBox p { margin: 4px 0 10px; }
+details.sub { margin-top: 12px; border-top: 1px solid var(--line); padding-top: 10px; }
+details.sub summary { cursor: pointer; font-weight: 600; padding: 4px 0; }
+details.sub .form { margin-top: 10px; }
+table.users { width: 100%; border-collapse: collapse; margin: 8px 0; }
+table.users th, table.users td { text-align: left; padding: 6px 4px; border-bottom: 1px solid var(--line); }
+table.users td:not(:first-child), table.users th:not(:first-child) { text-align: right; }
+code { background: var(--surface-2); padding: 1px 5px; border-radius: 5px; font-size: 0.85em; }
+
 @media (max-width: 420px) {
   .detail { flex-direction: column; align-items: center; }
   .detail-img { width: 70%; }

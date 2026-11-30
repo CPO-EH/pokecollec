@@ -1,4 +1,6 @@
 // Caméra + reconnaissance de texte (OCR Tesseract.js) pour identifier une carte.
+import { api } from './account.js';
+
 const TESSERACT_URL = 'https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/tesseract.min.js';
 const CARD_RATIO = 63 / 88; // largeur / hauteur d'une carte
 
@@ -163,28 +165,11 @@ function toJpegBase64(src, max = 1000, quality = 0.85) {
 }
 
 /**
- * Envoie la photo au relais, qui la fait lire par Claude.
- * @returns {Promise<{name, number, total, lang, altName, setCode, confidence, source}>}
+ * Envoie la photo au serveur (compte connecté), qui la fait lire par Claude.
+ * @returns {Promise<{name, number, total, lang, altName, setCode, confidence, source, ai}>}
  */
-export async function recognizeAI(canvas, { url, token }) {
-  const endpoint = `${url.replace(/\/+$/, '')}/identify`;
-  const ctrl = new AbortController();
-  const timer = setTimeout(() => ctrl.abort(), 30000);
-  let res;
-  try {
-    res = await fetch(endpoint, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'X-App-Token': token },
-      body: JSON.stringify({ image: toJpegBase64(canvas) }),
-      signal: ctrl.signal,
-    });
-  } catch (err) {
-    throw new Error(err.name === 'AbortError' ? 'Délai dépassé' : 'Relais IA injoignable');
-  } finally {
-    clearTimeout(timer);
-  }
-  const data = await res.json().catch(() => ({}));
-  if (!res.ok) throw new Error(data.message || `Relais IA : erreur ${res.status}`);
+export async function recognizeAI(canvas) {
+  const data = await api('/identify', { method: 'POST', body: { image: toJpegBase64(canvas) }, timeout: 30000 });
   const c = data.card;
   if (!c.is_pokemon_card) throw new Error('Ce n\'est pas une carte Pokémon, d\'après l\'IA');
   const num = String(c.number || '').trim();
@@ -197,20 +182,9 @@ export async function recognizeAI(canvas, { url, token }) {
     lang: c.language === 'other' ? null : c.language,
     confidence: c.confidence,
     source: 'ia',
+    ai: data.ai, // { used, limit } : scans IA du jour
     text: '',
   };
-}
-
-/** Vérifie que le relais répond et que le code d'accès est bon (sans appeler Claude). */
-export async function testAI({ url, token }) {
-  const res = await fetch(`${url.replace(/\/+$/, '')}/identify`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json', 'X-App-Token': token },
-    body: JSON.stringify({ image: '' }),
-  });
-  if (res.status === 401) throw new Error('Code d\'accès refusé');
-  if (res.status !== 400) throw new Error(`Réponse inattendue (${res.status})`);
-  return true;
 }
 
 // --- Tesseract -------------------------------------------------------------

@@ -1,6 +1,7 @@
 import * as api from './api.js';
 import * as db from './db.js';
 import * as scanner from './scanner.js';
+import * as account from './account.js';
 import { $, $$, esc, money, dateFr, toast, openSheet, closeSheet } from './ui.js';
 
 const view = $('#view');
@@ -163,7 +164,7 @@ function flash() {
   cam?.classList.add('flash');
 }
 
-const aiEnabled = () => !!(settings.aiUrl && settings.aiToken);
+const aiEnabled = () => account.isLoggedIn();
 
 async function analyse(canvas) {
   const out = $('#scanResult');
@@ -185,7 +186,7 @@ async function analyse(canvas) {
   if (aiEnabled()) {
     bar.style.width = '40%';
     try {
-      r = await scanner.recognizeAI(canvas, { url: settings.aiUrl, token: settings.aiToken });
+      r = await scanner.recognizeAI(canvas);
     } catch (err) {
       console.warn('IA', err);
       toast(`IA indisponible (${err.message}) — lecture classique`, 'warn');
@@ -214,7 +215,7 @@ async function analyse(canvas) {
     <div class="card-panel scan-panel">
       <img class="shot" src="${canvas.toDataURL('image/jpeg', 0.8)}" alt="Capture">
       <form class="grow form" id="idForm">
-        <div>${r.source === 'ia' ? `<span class="badge ok">✨ Lu par l'IA${r.confidence === 'low' ? ' (incertain)' : ''}</span>` : '<span class="badge">Lecture classique (OCR)</span>'}${langNote}</div>
+        <div>${r.source === 'ia' ? `<span class="badge ok">✨ Lu par l'IA${r.confidence === 'low' ? ' (incertain)' : ''}${r.ai?.limit ? ` · ${r.ai.used}/${r.ai.limit} aujourd'hui` : ''}</span>` : `<span class="badge">Lecture classique (OCR)${aiEnabled() ? '' : ' · connectez-vous pour l\'IA'}</span>`}${langNote}</div>
         <label>Nom<input class="input" name="name" value="${esc(r.name)}" placeholder="ex. Pikachu" autocomplete="off"></label>
         <div class="row">
           <label>N°<input class="input" name="number" value="${esc(r.number)}" inputmode="numeric" placeholder="25"></label>
@@ -360,9 +361,9 @@ async function showCard(lang, id) {
       if (buy != null) same.buyPrice = buy;
       same.price = api.priceOf(card, f.variant);
       same.updatedAt = new Date().toISOString();
-      await db.put(same);
+      await account.saveEntry(same);
     } else {
-      await db.put(entryFromCard(card, lang, { variant: f.variant, condition: f.condition, qty, buyPrice: buy }));
+      await account.saveEntry(entryFromCard(card, lang, { variant: f.variant, condition: f.condition, qty, buyPrice: buy }));
     }
     toast(`${card.name} ajouté à la collection ✓`, 'ok');
     closeSheet();
@@ -571,7 +572,7 @@ async function refreshPrices(items) {
           e.price = api.priceOf(card, e.variant);
           e.image ??= card.image;
           e.updatedAt = new Date().toISOString();
-          await db.put(e);
+          await account.saveEntry(e);
         }
       } catch { failed++; }
       done++;
@@ -622,14 +623,14 @@ async function showEntry(uid) {
     ev.preventDefault();
     const f = Object.fromEntries(new FormData(form));
     const qty = parseInt(f.qty, 10) || 0;
-    if (qty <= 0) { await db.remove(uid); toast('Carte retirée'); closeSheet(); renderCollection(); return; }
+    if (qty <= 0) { await account.removeEntry(uid); toast('Carte retirée'); closeSheet(); renderCollection(); return; }
     const variantChanged = f.variant !== e.variant;
     Object.assign(e, { variant: f.variant, condition: f.condition, qty, buyPrice: f.buyPrice === '' ? null : parseFloat(f.buyPrice), updatedAt: new Date().toISOString() });
     if (variantChanged) {
       const card = await api.getCard(e.lang, e.cardId).catch(() => null);
       if (card) e.price = api.priceOf(card, e.variant);
     }
-    await db.put(e);
+    await account.saveEntry(e);
     toast('Enregistré ✓', 'ok');
     closeSheet();
     renderCollection();
@@ -637,7 +638,7 @@ async function showEntry(uid) {
   $('#openCard', body).onclick = () => showCard(e.lang, e.cardId);
   $('#delBtn', body).onclick = async () => {
     if (!confirm(`Retirer ${e.name} de la collection ?`)) return;
-    await db.remove(uid);
+    await account.removeEntry(uid);
     toast('Carte retirée');
     closeSheet();
     renderCollection();
@@ -651,6 +652,10 @@ function renderSettings() {
   view.innerHTML = `
     <section class="page">
       <h1>Réglages</h1>
+      <h3>Compte</h3>
+      <div class="card-panel" id="accountBox"></div>
+
+      <h3>Préférences</h3>
       <div class="card-panel form">
         <label>Langue par défaut des cartes<select class="input" id="setLang">${langOptions(settings.cardLang)}</select></label>
         <fieldset>
@@ -662,22 +667,11 @@ function renderSettings() {
         </fieldset>
       </div>
 
-      <h3>Reconnaissance IA (Claude)</h3>
-      <form class="card-panel form" id="aiForm">
-        <p class="muted small">L'IA lit la carte beaucoup plus fiablement que la lecture classique (≈ 0,02 centime par scan).
-          Sans code d'accès, l'appli utilise la lecture classique.</p>
-        <label>Adresse du relais<input class="input" name="aiUrl" value="${esc(settings.aiUrl)}" placeholder="https://pokecollec-ia.xxx.workers.dev" autocomplete="off" inputmode="url"></label>
-        <label>Code d'accès<input class="input" name="aiToken" type="password" value="${esc(settings.aiToken)}" autocomplete="off"></label>
-        <div class="row">
-          <button class="btn primary">Enregistrer</button>
-          <button type="button" class="btn ghost" id="aiTest">Tester</button>
-        </div>
-        <p class="small" id="aiStatus">${aiEnabled() ? '✓ IA activée' : 'IA désactivée'}</p>
-      </form>
-
       <h3>Sauvegarde</h3>
       <div class="card-panel">
-        <p class="muted small">La collection est stockée uniquement sur cet appareil. Exportez-la régulièrement.</p>
+        <p class="muted small">${account.isLoggedIn()
+          ? 'Ta collection est sauvegardée dans ton compte. L\'export reste utile comme copie de secours.'
+          : 'Sans compte, la collection est stockée uniquement sur cet appareil. Exportez-la régulièrement.'}</p>
         <div class="row">
           <button class="btn ghost" id="exportBtn">Exporter (JSON)</button>
           <label class="btn ghost">Importer<input type="file" accept="application/json,.json" hidden id="importInput"></label>
@@ -706,29 +700,7 @@ function renderSettings() {
       db.saveSettings(settings);
     };
   });
-  const aiForm = $('#aiForm');
-  const aiValues = () => ({ url: aiForm.aiUrl.value.trim(), token: aiForm.aiToken.value.trim() });
-  aiForm.onsubmit = (e) => {
-    e.preventDefault();
-    const { url, token } = aiValues();
-    settings.aiUrl = url;
-    settings.aiToken = token;
-    db.saveSettings(settings);
-    $('#aiStatus').textContent = aiEnabled() ? '✓ IA activée' : 'IA désactivée';
-    toast('Enregistré ✓', 'ok');
-  };
-  $('#aiTest').onclick = async () => {
-    const v = aiValues();
-    const st = $('#aiStatus');
-    if (!v.url || !v.token) { st.textContent = 'Renseignez l\'adresse et le code.'; return; }
-    st.textContent = 'Test en cours…';
-    try {
-      await scanner.testAI(v);
-      st.textContent = '✓ Relais joignable et code accepté';
-    } catch (err) {
-      st.textContent = `✗ ${err.message}`;
-    }
-  };
+  renderAccountBox();
 
   $('#exportBtn').onclick = async () => {
     const items = await db.getAll();
@@ -748,7 +720,7 @@ function renderSettings() {
       const data = JSON.parse(await file.text());
       const items = (Array.isArray(data) ? data : data.items || []).filter((i) => i && i.uid && i.cardId && i.lang);
       if (!items.length) throw new Error('aucune carte valide');
-      await db.putMany(items);
+      await account.saveMany(items);
       toast(`${items.length} carte(s) importée(s) ✓`, 'ok');
     } catch (err) {
       toast(`Import impossible : ${err.message}`, 'warn');
@@ -756,10 +728,170 @@ function renderSettings() {
     ev.target.value = '';
   };
   $('#wipeBtn').onclick = async () => {
-    if (!confirm('Effacer définitivement toute la collection de cet appareil ?')) return;
-    await db.clear();
+    const where = account.isLoggedIn() ? 'de ton compte (sur tous tes appareils)' : 'de cet appareil';
+    if (!confirm(`Effacer définitivement toute la collection ${where} ?`)) return;
+    await account.removeAll();
     toast('Collection effacée');
   };
+}
+
+// --- Compte ---------------------------------------------------------------------------
+
+function timeAgo(iso) {
+  if (!iso) return 'jamais';
+  const s = Math.round((Date.now() - new Date(iso)) / 1000);
+  if (s < 60) return 'à l\'instant';
+  if (s < 3600) return `il y a ${Math.round(s / 60)} min`;
+  return dateFr(iso);
+}
+
+async function renderAccountBox() {
+  const box = $('#accountBox');
+  if (!box) return;
+  const s = account.session();
+
+  if (!s) {
+    let mode = 'login';
+    const draw = () => {
+      box.innerHTML = `
+        <div class="seg">
+          <button type="button" data-mode="login" class="${mode === 'login' ? 'active' : ''}">Se connecter</button>
+          <button type="button" data-mode="register" class="${mode === 'register' ? 'active' : ''}">Créer un compte</button>
+        </div>
+        <form class="form" id="authForm">
+          <label>Pseudo<input class="input" name="username" autocomplete="username" autocapitalize="none" spellcheck="false" required></label>
+          <label>Mot de passe<input class="input" name="password" type="password" autocomplete="${mode === 'login' ? 'current-password' : 'new-password'}" required minlength="${mode === 'login' ? 1 : 8}"></label>
+          ${mode === 'register' ? `<label>Code d'invitation<input class="input" name="invite" autocomplete="off" autocapitalize="none" placeholder="donné par l'administrateur"></label>
+            <p class="muted small">Le tout premier compte créé devient administrateur et n'a pas besoin de code.</p>` : ''}
+          <button class="btn primary">${mode === 'login' ? 'Se connecter' : 'Créer mon compte'}</button>
+          <p class="small neg" id="authErr"></p>
+        </form>
+        <p class="muted small">Avec un compte : collection sauvegardée en ligne et synchronisée entre tes appareils, lecture des cartes par IA.
+          Sans compte : tout reste sur cet appareil, lecture classique.</p>`;
+      $$('.seg button', box).forEach((b) => { b.onclick = () => { mode = b.dataset.mode; draw(); }; });
+      const form = $('#authForm', box);
+      form.onsubmit = async (e) => {
+        e.preventDefault();
+        const f = Object.fromEntries(new FormData(form));
+        const btn = $('button.primary', form);
+        btn.disabled = true;
+        $('#authErr', box).textContent = '';
+        try {
+          const n = await account.unownedLocalCount();
+          const keepLocal = n > 0 && confirm(`Ajouter à ton compte les ${n} carte(s) déjà enregistrée(s) sur cet appareil ?\n(Annuler = les effacer de cet appareil)`);
+          if (mode === 'login') await account.login(f.username.trim(), f.password, { keepLocal });
+          else await account.register(f.username.trim(), f.password, f.invite || '', { keepLocal });
+          toast(`Bienvenue ${f.username.trim()} ✓`, 'ok');
+          renderSettings();
+        } catch (err) {
+          $('#authErr', box).textContent = err.message;
+          btn.disabled = false;
+        }
+      };
+    };
+    draw();
+    return;
+  }
+
+  box.innerHTML = `
+    <p><b>${esc(s.username)}</b>${s.isAdmin ? ' <span class="badge ok">administrateur</span>' : ''}</p>
+    <p class="small muted" id="accInfo">Chargement…</p>
+    <div class="row">
+      <button class="btn ghost" id="syncBtn">↻ Synchroniser</button>
+      <button class="btn ghost" id="logoutBtn">Se déconnecter</button>
+    </div>
+    <details class="sub">
+      <summary>Changer le mot de passe</summary>
+      <form class="form" id="pwForm">
+        <label>Mot de passe actuel<input class="input" name="old" type="password" autocomplete="current-password" required></label>
+        <label>Nouveau mot de passe<input class="input" name="new" type="password" autocomplete="new-password" minlength="8" required></label>
+        <button class="btn primary">Changer</button>
+      </form>
+    </details>
+    ${s.isAdmin ? `
+    <details class="sub" id="adminBox">
+      <summary>Administration</summary>
+      <div id="userList" class="small muted">Chargement…</div>
+      <form class="form" id="resetForm">
+        <p class="small muted">Réinitialiser le mot de passe d'un compte (la personne devra se reconnecter) :</p>
+        <div class="row">
+          <label>Pseudo<input class="input" name="username" autocapitalize="none" required></label>
+          <label>Nouveau mot de passe<input class="input" name="password" type="text" minlength="8" required autocomplete="off"></label>
+        </div>
+        <button class="btn ghost">Réinitialiser</button>
+      </form>
+      <p class="small muted">Pour laisser d'autres personnes créer un compte, définis un code d'invitation sur le serveur
+        (<code>npx.cmd wrangler secret put INVITE_CODE</code> dans le dossier <code>worker</code>) et donne-le leur.</p>
+    </details>` : ''}`;
+
+  const info = $('#accInfo', box);
+  const refreshInfo = async () => {
+    const pending = account.pendingCount();
+    let ai = '';
+    try {
+      const m = await account.me();
+      ai = m.ai.limit == null ? `Scans IA aujourd'hui : ${m.ai.used} (illimité)` : `Scans IA aujourd'hui : ${m.ai.used} / ${m.ai.limit}`;
+    } catch (err) {
+      if (!account.isLoggedIn()) return renderSettings();
+      ai = `Serveur : ${err.message}`;
+    }
+    info.innerHTML = `${ai}<br>Dernière synchro : ${timeAgo(account.lastSyncAt())}${pending ? ` · ${pending} modification(s) en attente` : ''}${account.lastError ? `<br><span class="neg">${esc(account.lastError)}</span>` : ''}`;
+  };
+  refreshInfo();
+
+  $('#syncBtn', box).onclick = async (e) => {
+    e.target.disabled = true;
+    try {
+      const n = await account.sync();
+      toast(n ? `${n} carte(s) mise(s) à jour ✓` : 'Collection à jour ✓', 'ok');
+    } catch (err) {
+      toast(`Synchro impossible : ${err.message}`, 'warn');
+    }
+    e.target.disabled = false;
+    refreshInfo();
+  };
+  $('#logoutBtn', box).onclick = async () => {
+    const pending = account.pendingCount();
+    if (!confirm(`Se déconnecter ? La collection sera retirée de cet appareil (elle reste dans ton compte).${pending ? `\n⚠ ${pending} modification(s) pas encore envoyée(s) seront tentées avant.` : ''}`)) return;
+    await account.logout();
+    toast('Déconnecté');
+    renderSettings();
+  };
+  $('#pwForm', box).onsubmit = async (e) => {
+    e.preventDefault();
+    const f = Object.fromEntries(new FormData(e.target));
+    try {
+      await account.changePassword(f.old, f.new);
+      toast('Mot de passe changé ✓ (tes autres appareils devront se reconnecter)', 'ok');
+      e.target.reset();
+    } catch (err) {
+      toast(err.message, 'warn');
+    }
+  };
+
+  if (s.isAdmin) {
+    $('#adminBox', box).addEventListener('toggle', async (ev) => {
+      if (!ev.target.open) return;
+      try {
+        const { users } = await account.adminUsers();
+        $('#userList', box).innerHTML = `<table class="users"><tr><th>Pseudo</th><th>Cartes</th><th>IA auj.</th></tr>${users.map((u) =>
+          `<tr><td>${esc(u.username)}${u.is_admin ? ' ★' : ''}</td><td>${u.cards}</td><td>${u.ai_today ?? 0}</td></tr>`).join('')}</table>`;
+      } catch (err) {
+        $('#userList', box).textContent = err.message;
+      }
+    });
+    $('#resetForm', box).onsubmit = async (e) => {
+      e.preventDefault();
+      const f = Object.fromEntries(new FormData(e.target));
+      try {
+        await account.adminResetPassword(f.username.trim(), f.password);
+        toast(`Mot de passe de ${f.username.trim()} réinitialisé ✓`, 'ok');
+        e.target.reset();
+      } catch (err) {
+        toast(err.message, 'warn');
+      }
+    };
+  }
 }
 
 function download(name, content, type) {
@@ -796,5 +928,18 @@ if ('serviceWorker' in navigator && location.protocol !== 'file:') {
   });
   navigator.serviceWorker.register('sw.js').then((reg) => reg.update()).catch((err) => console.warn('SW', err));
 }
+
+// --- Synchronisation ---------------------------------------------------------------------
+
+const currentRoute = () => (location.hash.match(/^#\/(\w+)/) || [])[1] || 'scan';
+account.events.addEventListener('synced', () => {
+  // Cartes modifiées depuis un autre appareil : on rafraîchit la collection si elle est affichée.
+  if (currentRoute() === 'collection' && $('#sheet').hidden) renderCollection();
+});
+account.events.addEventListener('expired', () => {
+  toast('Session expirée — reconnecte-toi dans Réglages.', 'warn');
+  if (currentRoute() === 'settings') renderSettings();
+});
+account.sync().catch(() => {});
 
 route();

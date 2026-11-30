@@ -6,7 +6,7 @@ Application web installable (PWA) pour gérer une collection de cartes Pokémon,
 - **Reconnaissance** : identification de la carte via l'API [TCGdex](https://tcgdex.dev) (nom + numéro + total de l'extension).
 - **Langues** : langue détectée sur la carte, alerte si elle diffère de celle choisie, et vérification de l'existence de la carte en FR / EN / DE / ES / IT / PT / JA.
 - **Cote** : prix Cardmarket (€ : tendance, bas, moyennes 1/7/30 j, reverse) et TCGplayer ($), lien vers les offres Cardmarket.
-- **Collection** : stockée sur l'appareil (IndexedDB), variante, état, quantité, prix d'achat, valeur totale, actualisation des cotes, export JSON/CSV et import.
+- **Comptes** : collection sauvegardée en ligne et synchronisée entre appareils (ou en local sans compte), variante, état, quantité, prix d'achat, valeur totale, actualisation des cotes, export JSON/CSV et import.
 - **Hors-ligne** : service worker (interface, images et fiches déjà consultées).
 
 Aucune dépendance ni étape de build : ce sont des fichiers statiques.
@@ -27,27 +27,35 @@ Ensuite sur le téléphone :
 - **Android / Chrome** : menu ⋮ → « Installer l'application ».
 - **iPhone / Safari** : Partager → « Sur l'écran d'accueil ».
 
-## Reconnaissance par IA (Claude Haiku 5.5)
+## Comptes, synchronisation et IA (serveur Cloudflare)
 
-La lecture classique (OCR) se trompe souvent. Avec l'IA, la photo est envoyée à un petit relais
-Cloudflare Worker (dossier `worker/`) qui la fait lire par Claude Haiku 5.5 : environ 0,02 centime par scan.
-La clé API Anthropic reste dans le relais, jamais dans l'appli ; un code d'accès empêche les inconnus de l'utiliser.
-Sans relais configuré (ou s'il ne répond pas), l'appli revient automatiquement à l'OCR.
+Le dossier `worker/` contient le serveur (Cloudflare Worker + base D1, offre gratuite) :
 
-Mise en place (une fois) :
+- **Comptes** pseudo + mot de passe (mots de passe hachés PBKDF2, 5 essais ratés = blocage 15 min).
+  Le **premier compte créé devient administrateur**. Ensuite, créer un compte demande le code d'invitation (`INVITE_CODE`).
+- **Synchronisation** : la collection est enregistrée en ligne et synchronisée entre les appareils
+  (la modification la plus récente l'emporte, les changements hors ligne sont envoyés au retour du réseau).
+  Sans compte, l'appli fonctionne comme avant, en local.
+- **Lecture par IA** (Claude Haiku 5.5, ≈ 0,02 centime par scan) réservée aux comptes connectés, avec un quota
+  quotidien par compte (`AI_DAILY_QUOTA` dans `wrangler.toml`, 50 par défaut ; illimité pour l'administrateur).
+  Si l'IA échoue ou que le quota est atteint, l'appli revient à la lecture classique.
+- **Administration** (Réglages › Compte › Administration) : liste des comptes, réinitialisation d'un mot de passe.
+
+Mise en place (une fois ; sous PowerShell, utiliser `npx.cmd`) :
 
 ```powershell
 cd worker
 npm install
-npx wrangler login
-npx wrangler deploy
-npx wrangler secret put ANTHROPIC_API_KEY
-npx wrangler secret put APP_TOKEN
+npx.cmd wrangler login
+npx.cmd wrangler d1 migrations apply pokecollec --remote
+npx.cmd wrangler deploy
+npx.cmd wrangler secret put ANTHROPIC_API_KEY
+npx.cmd wrangler secret put INVITE_CODE
 ```
 
 - `ANTHROPIC_API_KEY` : clé créée sur console.anthropic.com (compte avec crédit).
-- `APP_TOKEN` : un code d'accès de ton choix, à saisir ensuite dans l'appli (Réglages › Reconnaissance IA), avec l'adresse `https://pokecollec-ia.<ton-sous-domaine>.workers.dev` affichée par `wrangler deploy`.
-- Les sites autorisés à appeler le relais sont dans `worker/wrangler.toml` (`ALLOWED_ORIGINS`).
+- `INVITE_CODE` : code à donner aux personnes autorisées à créer un compte.
+- Les sites autorisés à appeler le serveur sont dans `worker/wrangler.toml` (`ALLOWED_ORIGINS`).
 
 ## Structure
 
@@ -58,6 +66,8 @@ npx wrangler secret put APP_TOKEN
 | `js/scanner.js` | Caméra, découpe de l'image, OCR, détection de langue |
 | `js/api.js` | API TCGdex, identification, calcul de la cote |
 | `js/db.js` | Stockage IndexedDB + réglages |
+| `js/account.js` | Compte, connexion, synchronisation |
+| `worker/` | Serveur : comptes, synchro, IA (Cloudflare Worker + D1) |
 | `sw.js`, `manifest.webmanifest` | PWA (hors-ligne, installation) |
 
 Après une modification, incrémenter `VERSION` dans `sw.js` pour forcer la mise à jour chez les utilisateurs.
