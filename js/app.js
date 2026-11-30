@@ -72,47 +72,61 @@ function renderScan() {
     msg.hidden = false;
     msg.innerHTML = html;
   };
+  // État technique affiché en petit, pour diagnostiquer un téléphone récalcitrant.
+  const diag = () => `<small class="diag">flux ${scanner.hasLiveStream() ? 'actif' : 'absent'} · vidéo ${video.readyState} · ${video.videoWidth}×${video.videoHeight}${video.paused ? ' · en pause' : ''}${scanner.lastCameraError ? ' · ' + esc(scanner.lastCameraError) : ''}</small>`;
   const tapToStart = (text = 'Touchez ici pour activer la caméra') =>
     showMsg(`<button class="btn primary" id="camStart">📷 ${esc(text)}</button>
-      <small>Ou utilisez l'appareil photo du téléphone (bouton de droite).</small>`);
+      <small>Ou utilisez l'appareil photo du téléphone (bouton de droite).</small>${diag()}`);
+
+  let watchdog;
+  const isShowing = () => video.videoWidth > 0 && !video.paused;
+  function armWatchdog() {
+    clearTimeout(watchdog);
+    // Si aucune image n'arrive, on propose de toucher pour démarrer.
+    watchdog = setTimeout(() => {
+      if (document.body.contains(video) && !isShowing()) tapToStart();
+    }, 3000);
+  }
+  video.addEventListener('playing', () => { msg.hidden = true; clearTimeout(watchdog); });
 
   async function start() {
     msg.hidden = true;
+    armWatchdog();
     try {
       await scanner.startCamera(video);
     } catch (err) {
+      clearTimeout(watchdog);
       if (err.name === 'PlayBlocked') return tapToStart();
       if (err.name === 'NotAllowedError') {
-        return showMsg(`<b>Accès à la caméra refusé</b><small>Autorisez la caméra pour ce site dans les réglages du navigateur, puis</small>
+        return showMsg(`<b>Accès à la caméra refusé</b><small>Sur iPhone : Réglages › Safari › Appareil photo › Autoriser (ou « aA » dans la barre d'adresse › Réglages du site web), puis</small>
           <button class="btn primary" id="camStart">Réessayer</button>
           <small>Ou utilisez l'appareil photo du téléphone (bouton de droite).</small>`);
       }
       return showMsg(`<b>Caméra indisponible</b><small>${esc(err.message)}</small>
         <button class="btn ghost" id="camStart">Réessayer</button>
-        <small>Utilisez l'appareil photo du téléphone (bouton de droite).</small>`);
+        <small>Utilisez l'appareil photo du téléphone (bouton de droite).</small>${diag()}`);
     }
-    // Garde-fou : si aucune image n'arrive, on propose de toucher pour démarrer.
-    setTimeout(() => {
-      if (document.body.contains(video) && (!video.videoWidth || video.paused)) tapToStart();
-    }, 2500);
   }
   msg.onclick = (e) => {
     if (!e.target.closest('#camStart')) return;
-    // Si le flux existe déjà, un simple play() dans le geste suffit.
-    if (video.srcObject && video.paused) {
-      video.play().then(() => { msg.hidden = true; }).catch(() => start());
+    msg.hidden = true;
+    if (scanner.hasLiveStream() && video.srcObject) {
+      // play() appelé directement dans le geste : c'est ce qu'exige Safari.
+      video.play().catch(() => start());
+      armWatchdog();
     } else start();
   };
   start();
 
-  // L'iPhone coupe la caméra quand l'app passe en arrière-plan : on la relance au retour.
+  // L'iPhone coupe la caméra quand l'app passe en arrière-plan : on la relance au retour
+  // (sans l'arrêter nous-mêmes, la demande d'autorisation pouvant masquer la page).
   const onVisible = () => {
-    if (document.visibilityState === 'visible' && document.body.contains(video)) start();
-    else scanner.stopCamera();
+    if (document.visibilityState === 'visible' && document.body.contains(video) && !isShowing()) start();
   };
   document.addEventListener('visibilitychange', onVisible);
   scanner.warmUp(settings.ocrLangs);
   leaveView = () => {
+    clearTimeout(watchdog);
     scanner.stopCamera();
     document.removeEventListener('visibilitychange', onVisible);
   };

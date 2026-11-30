@@ -3,35 +3,65 @@ const TESSERACT_URL = 'https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/tess
 const CARD_RATIO = 63 / 88; // largeur / hauteur d'une carte
 
 let stream = null;
+export let lastCameraError = '';
+
+export const hasLiveStream = () => !!stream && stream.getVideoTracks().some((t) => t.readyState === 'live');
+
+function playBlocked(cause) {
+  const e = new Error('Touchez pour activer la caméra');
+  e.name = 'PlayBlocked';
+  lastCameraError = cause ? `${cause.name || ''} ${cause.message || ''}`.trim() : 'lecture bloquée';
+  return e;
+}
+
+/**
+ * Lance la lecture de la vidéo. Sur iPhone, play() doit être appelé directement
+ * (sans attendre loadedmetadata, qui n'arrive parfois qu'après play()) ; on borne
+ * l'attente pour ne jamais rester bloqué.
+ */
+export async function playVideo(video) {
+  let timer;
+  const timeout = new Promise((_, reject) => { timer = setTimeout(() => reject(playBlocked({ name: 'Timeout' })), 4000); });
+  try {
+    await Promise.race([video.play(), timeout]);
+  } catch (err) {
+    throw err.name === 'PlayBlocked' ? err : playBlocked(err);
+  } finally {
+    clearTimeout(timer);
+  }
+}
 
 export async function startCamera(video) {
   if (!navigator.mediaDevices?.getUserMedia) throw new Error('Caméra indisponible (HTTPS requis).');
+  lastCameraError = '';
+  // Flux déjà actif sur cette vidéo : il suffit de relancer la lecture.
+  if (hasLiveStream() && video.srcObject === stream) {
+    await playVideo(video);
+    return stream.getVideoTracks()[0];
+  }
   stopCamera();
+  // Attributs indispensables sur iPhone pour afficher le flux dans la page, posés AVANT srcObject.
+  video.muted = true;
+  video.defaultMuted = true;
+  video.autoplay = true;
+  video.playsInline = true;
+  video.setAttribute('muted', '');
+  video.setAttribute('autoplay', '');
+  video.setAttribute('playsinline', '');
+  video.setAttribute('webkit-playsinline', '');
   try {
     stream = await navigator.mediaDevices.getUserMedia({
       audio: false,
       video: { facingMode: { ideal: 'environment' }, width: { ideal: 1920 }, height: { ideal: 1080 } },
     });
   } catch (err) {
+    lastCameraError = `${err.name} ${err.message}`;
     if (err.name === 'NotAllowedError' || err.name === 'SecurityError') throw err;
     // Contraintes refusées par certains téléphones : on retente au plus simple.
-    stream = await navigator.mediaDevices.getUserMedia({ audio: false, video: { facingMode: 'environment' } });
+    stream = await navigator.mediaDevices.getUserMedia({ audio: false, video: true });
   }
-  // Indispensable sur iPhone/Android pour afficher le flux dans la page (sans plein écran).
-  video.muted = true;
-  video.playsInline = true;
-  video.setAttribute('playsinline', '');
-  video.setAttribute('autoplay', '');
   video.srcObject = stream;
-  if (video.readyState < 1) await new Promise((r) => video.addEventListener('loadedmetadata', r, { once: true }));
-  try {
-    await video.play();
-  } catch (err) {
-    // Lecture automatique bloquée : il faudra un toucher de l'utilisateur.
-    const e = new Error('Touchez pour activer la caméra');
-    e.name = 'PlayBlocked';
-    throw e;
-  }
+  await playVideo(video);
   // Mise au point continue si le téléphone le permet.
   const track = stream.getVideoTracks()[0];
   const caps = track.getCapabilities?.() || {};
