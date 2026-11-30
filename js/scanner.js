@@ -7,12 +7,31 @@ let stream = null;
 export async function startCamera(video) {
   if (!navigator.mediaDevices?.getUserMedia) throw new Error('Caméra indisponible (HTTPS requis).');
   stopCamera();
-  stream = await navigator.mediaDevices.getUserMedia({
-    audio: false,
-    video: { facingMode: { ideal: 'environment' }, width: { ideal: 1920 }, height: { ideal: 1080 } },
-  });
+  try {
+    stream = await navigator.mediaDevices.getUserMedia({
+      audio: false,
+      video: { facingMode: { ideal: 'environment' }, width: { ideal: 1920 }, height: { ideal: 1080 } },
+    });
+  } catch (err) {
+    if (err.name === 'NotAllowedError' || err.name === 'SecurityError') throw err;
+    // Contraintes refusées par certains téléphones : on retente au plus simple.
+    stream = await navigator.mediaDevices.getUserMedia({ audio: false, video: { facingMode: 'environment' } });
+  }
+  // Indispensable sur iPhone/Android pour afficher le flux dans la page (sans plein écran).
+  video.muted = true;
+  video.playsInline = true;
+  video.setAttribute('playsinline', '');
+  video.setAttribute('autoplay', '');
   video.srcObject = stream;
-  await video.play();
+  if (video.readyState < 1) await new Promise((r) => video.addEventListener('loadedmetadata', r, { once: true }));
+  try {
+    await video.play();
+  } catch (err) {
+    // Lecture automatique bloquée : il faudra un toucher de l'utilisateur.
+    const e = new Error('Touchez pour activer la caméra');
+    e.name = 'PlayBlocked';
+    throw e;
+  }
   // Mise au point continue si le téléphone le permet.
   const track = stream.getVideoTracks()[0];
   const caps = track.getCapabilities?.() || {};

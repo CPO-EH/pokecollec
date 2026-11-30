@@ -36,21 +36,26 @@ function renderScan() {
   view.innerHTML = `
     <section class="scan">
       <div class="cam">
-        <video playsinline muted></video>
+        <video autoplay playsinline muted></video>
         <div class="frame"><i></i><i></i><i></i><i></i></div>
         <p class="cam-hint">Placez la carte dans le cadre, bien à plat et éclairée</p>
+        <button class="torch cam-torch" title="Lampe" aria-label="Lampe">
+          <svg viewBox="0 0 24 24"><path d="M9 2h6l-1 7h4l-8 13 2-9H8z"/></svg>
+        </button>
         <div class="cam-msg" hidden></div>
       </div>
       <div class="scan-actions">
-        <label class="btn ghost round" title="Importer une photo">
+        <label class="btn ghost round" title="Choisir une photo de la galerie" aria-label="Galerie">
           <svg viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="14" rx="2"/><circle cx="9" cy="10" r="2"/><path d="m21 16-5-5-8 8"/></svg>
           <input type="file" accept="image/*" hidden>
         </label>
         <button class="shutter" aria-label="Scanner la carte"></button>
-        <button class="btn ghost round torch" title="Lampe" aria-label="Lampe">
-          <svg viewBox="0 0 24 24"><path d="M9 2h6l-1 7h4l-8 13 2-9H8z"/></svg>
-        </button>
+        <label class="btn ghost round" title="Prendre une photo avec l'appareil photo du téléphone" aria-label="Appareil photo">
+          <svg viewBox="0 0 24 24"><path d="M4 8h3l2-3h6l2 3h3v11H4z"/><circle cx="12" cy="13" r="3.5"/></svg>
+          <input type="file" accept="image/*" capture="environment" hidden>
+        </label>
       </div>
+      <p class="muted small center-text">Galerie · Scanner · Appareil photo du téléphone</p>
       <div class="row center muted small">
         Langue de la carte :
         <select class="input inline" id="scanLang">${langOptions('', true)}</select>
@@ -62,25 +67,73 @@ function renderScan() {
   const msg = $('.cam-msg', view);
   let torchOn = false;
 
-  scanner.startCamera(video).catch((err) => {
+  // Message superposé à la zone caméra ; un toucher (geste utilisateur) relance la caméra.
+  const showMsg = (html) => {
     msg.hidden = false;
-    msg.innerHTML = `<b>Caméra indisponible</b><br>${esc(err.message)}<br><small>Utilisez le bouton photo ci-dessous.</small>`;
-  });
+    msg.innerHTML = html;
+  };
+  const tapToStart = (text = 'Touchez ici pour activer la caméra') =>
+    showMsg(`<button class="btn primary" id="camStart">📷 ${esc(text)}</button>
+      <small>Ou utilisez l'appareil photo du téléphone (bouton de droite).</small>`);
+
+  async function start() {
+    msg.hidden = true;
+    try {
+      await scanner.startCamera(video);
+    } catch (err) {
+      if (err.name === 'PlayBlocked') return tapToStart();
+      if (err.name === 'NotAllowedError') {
+        return showMsg(`<b>Accès à la caméra refusé</b><small>Autorisez la caméra pour ce site dans les réglages du navigateur, puis</small>
+          <button class="btn primary" id="camStart">Réessayer</button>
+          <small>Ou utilisez l'appareil photo du téléphone (bouton de droite).</small>`);
+      }
+      return showMsg(`<b>Caméra indisponible</b><small>${esc(err.message)}</small>
+        <button class="btn ghost" id="camStart">Réessayer</button>
+        <small>Utilisez l'appareil photo du téléphone (bouton de droite).</small>`);
+    }
+    // Garde-fou : si aucune image n'arrive, on propose de toucher pour démarrer.
+    setTimeout(() => {
+      if (document.body.contains(video) && (!video.videoWidth || video.paused)) tapToStart();
+    }, 2500);
+  }
+  msg.onclick = (e) => {
+    if (!e.target.closest('#camStart')) return;
+    // Si le flux existe déjà, un simple play() dans le geste suffit.
+    if (video.srcObject && video.paused) {
+      video.play().then(() => { msg.hidden = true; }).catch(() => start());
+    } else start();
+  };
+  start();
+
+  // L'iPhone coupe la caméra quand l'app passe en arrière-plan : on la relance au retour.
+  const onVisible = () => {
+    if (document.visibilityState === 'visible' && document.body.contains(video)) start();
+    else scanner.stopCamera();
+  };
+  document.addEventListener('visibilitychange', onVisible);
   scanner.warmUp(settings.ocrLangs);
-  leaveView = () => scanner.stopCamera();
+  leaveView = () => {
+    scanner.stopCamera();
+    document.removeEventListener('visibilitychange', onVisible);
+  };
 
   $('.shutter', view).onclick = () => {
-    if (!video.videoWidth) return toast('Caméra non prête — importez une photo.', 'warn');
+    if (!video.videoWidth || video.paused) {
+      tapToStart();
+      return toast('Caméra non active — touchez la zone caméra ou utilisez l\'appareil photo.', 'warn');
+    }
     const canvas = scanner.captureFrame(video, $('.frame', view));
     flash();
     analyse(canvas);
   };
-  $('input[type=file]', view).onchange = async (e) => {
-    const file = e.target.files[0];
-    if (!file) return;
-    analyse(await scanner.fileToCanvas(file));
-    e.target.value = '';
-  };
+  $$('input[type=file]', view).forEach((input) => {
+    input.onchange = async (e) => {
+      const file = e.target.files[0];
+      if (!file) return;
+      analyse(await scanner.fileToCanvas(file));
+      e.target.value = '';
+    };
+  });
   $('.torch', view).onclick = async () => {
     torchOn = !torchOn;
     const ok = await scanner.setTorch(torchOn).catch(() => false);
@@ -661,7 +714,13 @@ $('#installBtn').onclick = async () => {
 };
 
 if ('serviceWorker' in navigator && location.protocol !== 'file:') {
-  navigator.serviceWorker.register('sw.js').catch((err) => console.warn('SW', err));
+  // Nouvelle version déployée : on recharge une fois pour l'utiliser tout de suite.
+  const hadController = !!navigator.serviceWorker.controller;
+  let reloaded = false;
+  navigator.serviceWorker.addEventListener('controllerchange', () => {
+    if (hadController && !reloaded) { reloaded = true; location.reload(); }
+  });
+  navigator.serviceWorker.register('sw.js').then((reg) => reg.update()).catch((err) => console.warn('SW', err));
 }
 
 route();
