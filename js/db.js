@@ -46,7 +46,7 @@ export function uid() {
   return crypto.randomUUID?.() ?? `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`;
 }
 
-const DEFAULT_SETTINGS = { cardLang: 'fr', ocrLangs: ['fra', 'eng'], aiUrl: '', aiToken: '' };
+const DEFAULT_SETTINGS = { cardLang: 'fr', ocrLangs: ['fra', 'eng'], aiUrl: 'https://pokecollec-ia.cpineiro.workers.dev', aiToken: '' };
 export function getSettings() {
   try {
     return { ...DEFAULT_SETTINGS, ...JSON.parse(localStorage.getItem('pokecollec.settings') || '{}') };
