@@ -1,0 +1,667 @@
+import * as api from './api.js';
+import * as db from './db.js';
+import * as scanner from './scanner.js';
+import { $, $$, esc, money, dateFr, toast, openSheet, closeSheet } from './ui.js';
+
+const view = $('#view');
+let settings = db.getSettings();
+let leaveView = null;
+
+const OCR_LANGS = { fra: 'Français', eng: 'Anglais', deu: 'Allemand', spa: 'Espagnol', ita: 'Italien', por: 'Portugais', jpn: 'Japonais' };
+const CONDITIONS = { MT: 'Mint', NM: 'Near Mint', EX: 'Excellent', GD: 'Good', LP: 'Light Played', PL: 'Played', PO: 'Poor' };
+
+const langOptions = (selected, withAuto = false) =>
+  (withAuto ? `<option value="">Auto</option>` : '') +
+  Object.entries(api.LANGS).map(([k, v]) => `<option value="${k}" ${k === selected ? 'selected' : ''}>${v.flag} ${v.label}</option>`).join('');
+
+// --- Routeur -----------------------------------------------------------------
+
+const routes = { scan: renderScan, search: renderSearch, collection: renderCollection, settings: renderSettings };
+
+function route() {
+  const name = (location.hash.match(/^#\/(\w+)/) || [])[1] || 'scan';
+  leaveView?.();
+  leaveView = null;
+  closeSheet();
+  $$('.tabbar a').forEach((a) => a.classList.toggle('active', a.dataset.tab === name));
+  view.scrollTop = 0;
+  window.scrollTo(0, 0);
+  (routes[name] || renderScan)();
+}
+window.addEventListener('hashchange', route);
+
+// --- Scanner -------------------------------------------------------------------
+
+function renderScan() {
+  view.innerHTML = `
+    <section class="scan">
+      <div class="cam">
+        <video playsinline muted></video>
+        <div class="frame"><i></i><i></i><i></i><i></i></div>
+        <p class="cam-hint">Placez la carte dans le cadre, bien à plat et éclairée</p>
+        <div class="cam-msg" hidden></div>
+      </div>
+      <div class="scan-actions">
+        <label class="btn ghost round" title="Importer une photo">
+          <svg viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="14" rx="2"/><circle cx="9" cy="10" r="2"/><path d="m21 16-5-5-8 8"/></svg>
+          <input type="file" accept="image/*" hidden>
+        </label>
+        <button class="shutter" aria-label="Scanner la carte"></button>
+        <button class="btn ghost round torch" title="Lampe" aria-label="Lampe">
+          <svg viewBox="0 0 24 24"><path d="M9 2h6l-1 7h4l-8 13 2-9H8z"/></svg>
+        </button>
+      </div>
+      <div class="row center muted small">
+        Langue de la carte :
+        <select class="input inline" id="scanLang">${langOptions('', true)}</select>
+      </div>
+      <div id="scanResult"></div>
+    </section>`;
+
+  const video = $('video', view);
+  const msg = $('.cam-msg', view);
+  let torchOn = false;
+
+  scanner.startCamera(video).catch((err) => {
+    msg.hidden = false;
+    msg.innerHTML = `<b>Caméra indisponible</b><br>${esc(err.message)}<br><small>Utilisez le bouton photo ci-dessous.</small>`;
+  });
+  scanner.warmUp(settings.ocrLangs);
+  leaveView = () => scanner.stopCamera();
+
+  $('.shutter', view).onclick = () => {
+    if (!video.videoWidth) return toast('Caméra non prête — importez une photo.', 'warn');
+    const canvas = scanner.captureFrame(video, $('.frame', view));
+    flash();
+    analyse(canvas);
+  };
+  $('input[type=file]', view).onchange = async (e) => {
+    const file = e.target.files[0];
+    if (!file) return;
+    analyse(await scanner.fileToCanvas(file));
+    e.target.value = '';
+  };
+  $('.torch', view).onclick = async () => {
+    torchOn = !torchOn;
+    const ok = await scanner.setTorch(torchOn).catch(() => false);
+    if (!ok) { torchOn = false; toast('Lampe non disponible sur cet appareil.'); }
+    $('.torch', view).classList.toggle('on', torchOn);
+  };
+}
+
+function flash() {
+  const cam = $('.cam', view);
+  cam?.classList.remove('flash');
+  void cam?.offsetWidth;
+  cam?.classList.add('flash');
+}
+
+async function analyse(canvas) {
+  const out = $('#scanResult');
+  const forcedLang = $('#scanLang')?.value || '';
+  out.innerHTML = `
+    <div class="card-panel scan-panel">
+      <img class="shot" src="${canvas.toDataURL('image/jpeg', 0.8)}" alt="Capture">
+      <div class="grow">
+        <h3>Analyse en cours…</h3>
+        <div class="progress"><span style="width:5%"></span></div>
+        <p class="muted small status">Chargement du moteur de lecture…</p>
+      </div>
+    </div>`;
+  out.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  const bar = $('.progress span', out);
+  const status = $('.status', out);
+
+  let r;
+  try {
+    r = await scanner.recognize(canvas, settings.ocrLangs, (m) => {
+      if (m.status) status.textContent = m.status.replace('recognizing text', 'lecture du texte').replace('loading', 'chargement');
+      if (typeof m.progress === 'number') bar.style.width = `${Math.max(5, m.progress * 100)}%`;
+    });
+  } catch (err) {
+    console.error(err);
+    r = { name: '', number: '', total: '', lang: null, text: '' };
+    toast(`Lecture impossible : ${err.message}`, 'warn');
+  }
+  const lang = forcedLang || r.lang || settings.cardLang;
+  const langNote = r.lang
+    ? (forcedLang && forcedLang !== r.lang
+      ? `<span class="badge warn">Attention : le texte semble ${api.LANGS[r.lang].label}, pas ${api.LANGS[forcedLang].label}</span>`
+      : `<span class="badge ok">Langue détectée : ${api.LANGS[r.lang].flag} ${api.LANGS[r.lang].label}</span>`)
+    : `<span class="badge">Langue non détectée — ${api.LANGS[lang].label} par défaut</span>`;
+
+  out.innerHTML = `
+    <div class="card-panel scan-panel">
+      <img class="shot" src="${canvas.toDataURL('image/jpeg', 0.8)}" alt="Capture">
+      <form class="grow form" id="idForm">
+        <div>${langNote}</div>
+        <label>Nom<input class="input" name="name" value="${esc(r.name)}" placeholder="ex. Pikachu" autocomplete="off"></label>
+        <div class="row">
+          <label>N°<input class="input" name="number" value="${esc(r.number)}" inputmode="numeric" placeholder="25"></label>
+          <label>/ Total<input class="input" name="total" value="${esc(r.total)}" inputmode="numeric" placeholder="165"></label>
+        </div>
+        <label>Langue<select class="input" name="lang">${langOptions(lang)}</select></label>
+        <button class="btn primary">Identifier</button>
+      </form>
+    </div>
+    ${r.text ? `<details class="muted small ocr-raw"><summary>Texte lu</summary><pre>${esc(r.text.trim())}</pre></details>` : ''}
+    <div id="candidates"></div>`;
+
+  const form = $('#idForm');
+  form.onsubmit = (e) => { e.preventDefault(); runIdentify(Object.fromEntries(new FormData(form))); };
+  if (r.name || r.number) runIdentify({ name: r.name, number: r.number, total: r.total, lang });
+  else $('#candidates').innerHTML = `<p class="empty">Aucun texte exploitable. Corrigez le nom ou le numéro, ou reprenez la photo plus près.</p>`;
+}
+
+async function runIdentify(q) {
+  const box = $('#candidates');
+  box.innerHTML = `<div class="loader">Recherche de la carte…</div>`;
+  try {
+    const list = await api.identify(q);
+    if (!list.length) {
+      box.innerHTML = `<p class="empty">Aucune carte trouvée pour « ${esc(q.name)} ${esc(q.number)}${q.total ? '/' + esc(q.total) : ''} ». Vérifiez les champs ou utilisez la Recherche.</p>`;
+      return;
+    }
+    if (list.length === 1) {
+      box.innerHTML = `<p class="muted small">1 carte correspondante :</p>${await cardGrid(list, q.lang)}`;
+      bindGrid(box, q.lang);
+      showCard(q.lang, list[0].id);
+      return;
+    }
+    box.innerHTML = `<p class="muted small">${list.length} cartes possibles — touchez la bonne :</p>${await cardGrid(list, q.lang)}`;
+    bindGrid(box, q.lang);
+  } catch (err) {
+    box.innerHTML = `<p class="empty">Erreur réseau : ${esc(err.message)}</p>`;
+  }
+}
+
+async function cardGrid(cards, lang) {
+  const sets = await api.getSets(lang).catch(() => []);
+  const setMap = new Map(sets.map((s) => [s.id, s]));
+  return `<div class="grid">${cards.map((c) => {
+    const s = setMap.get(api.setIdOf(c.id));
+    const total = s?.cardCount?.official;
+    return `<button class="tile" data-id="${esc(c.id)}">
+      <img loading="lazy" src="${api.img(c.image)}" alt="">
+      <b>${esc(c.name)}</b>
+      <small>${esc(s?.name ?? api.setIdOf(c.id))} · ${esc(c.localId)}${total ? '/' + total : ''}</small>
+    </button>`;
+  }).join('')}</div>`;
+}
+
+function bindGrid(root, lang) {
+  $$('.tile[data-id]', root).forEach((b) => { b.onclick = () => showCard(lang, b.dataset.id); });
+}
+
+// --- Fiche carte (cote, langues, ajout) ----------------------------------------------
+
+async function showCard(lang, id) {
+  const body = openSheet(`<div class="loader">Chargement de la carte…</div>`);
+  let card;
+  try {
+    card = await api.getCard(lang, id);
+  } catch (err) {
+    body.innerHTML = `<p class="empty">Erreur : ${esc(err.message)}</p>`;
+    return;
+  }
+  if (!card) { body.innerHTML = `<p class="empty">Carte introuvable en ${api.LANGS[lang].label}.</p>`; return; }
+
+  const owned = (await db.getAll()).filter((e) => e.cardId === id);
+  const ownedHere = owned.filter((e) => e.lang === lang).reduce((n, e) => n + e.qty, 0);
+  const ownedOther = owned.filter((e) => e.lang !== lang).reduce((n, e) => n + e.qty, 0);
+  const variants = api.availableVariants(card);
+  const total = card.set?.cardCount?.official;
+
+  body.innerHTML = `
+    <div class="detail">
+      <img class="detail-img" src="${api.img(card.image, 'high')}" alt="${esc(card.name)}">
+      <div class="detail-info">
+        <h2>${esc(card.name)}</h2>
+        <p class="muted">${esc(card.set?.name)} · n° ${esc(card.localId)}${total ? '/' + total : ''}</p>
+        <p class="tags">
+          ${card.rarity ? `<span class="badge">${esc(card.rarity)}</span>` : ''}
+          ${card.hp ? `<span class="badge">${esc(card.hp)} PV</span>` : ''}
+          ${card.illustrator ? `<span class="badge">Illus. ${esc(card.illustrator)}</span>` : ''}
+        </p>
+        ${ownedHere || ownedOther ? `<p class="owned">Dans votre collection : <b>${ownedHere}</b> en ${api.LANGS[lang].label}${ownedOther ? ` · ${ownedOther} autre(s) langue(s)` : ''}</p>` : ''}
+      </div>
+    </div>
+
+    <h3>Langues</h3>
+    <div class="langs" id="langChips">
+      ${Object.entries(api.LANGS).map(([k, v]) => `<button class="chip ${k === lang ? 'active' : 'pending'}" data-lang="${k}" title="${v.label}">${v.flag} ${k.toUpperCase()}</button>`).join('')}
+    </div>
+    <p class="muted small" id="langNote">Vérification des langues disponibles…</p>
+
+    <h3>Cote</h3>
+    ${pricesHtml(card, lang)}
+
+    <h3>Ajouter à la collection</h3>
+    <form class="form" id="addForm">
+      <div class="row">
+        <label>Variante<select class="input" name="variant">${variants.map((v) => `<option value="${v}">${api.VARIANTS[v]}</option>`).join('')}</select></label>
+        <label>État<select class="input" name="condition">${Object.entries(CONDITIONS).map(([k, v]) => `<option value="${k}" ${k === 'NM' ? 'selected' : ''}>${v}</option>`).join('')}</select></label>
+      </div>
+      <div class="row">
+        <label>Quantité<input class="input" name="qty" type="number" min="1" value="1" inputmode="numeric"></label>
+        <label>Prix d'achat (€)<input class="input" name="buyPrice" type="number" min="0" step="0.01" inputmode="decimal" placeholder="optionnel"></label>
+      </div>
+      <p class="muted small" id="variantPrice"></p>
+      <button class="btn primary">Ajouter (${api.LANGS[lang].flag} ${api.LANGS[lang].label})</button>
+    </form>`;
+
+  const form = $('#addForm', body);
+  const updVariantPrice = () => {
+    const p = api.priceOf(card, form.variant.value);
+    $('#variantPrice', body).textContent = p ? `Cote retenue : ${money(p.value, p.currency)} (${p.source})` : 'Pas de cote disponible pour cette carte.';
+  };
+  form.variant.onchange = updVariantPrice;
+  updVariantPrice();
+
+  form.onsubmit = async (e) => {
+    e.preventDefault();
+    const f = Object.fromEntries(new FormData(form));
+    const all = await db.getAll();
+    const same = all.find((x) => x.cardId === card.id && x.lang === lang && x.variant === f.variant && x.condition === f.condition);
+    const qty = Math.max(1, parseInt(f.qty, 10) || 1);
+    const buy = f.buyPrice === '' ? null : parseFloat(f.buyPrice);
+    if (same) {
+      same.qty += qty;
+      if (buy != null) same.buyPrice = buy;
+      same.price = api.priceOf(card, f.variant);
+      same.updatedAt = new Date().toISOString();
+      await db.put(same);
+    } else {
+      await db.put(entryFromCard(card, lang, { variant: f.variant, condition: f.condition, qty, buyPrice: buy }));
+    }
+    toast(`${card.name} ajouté à la collection ✓`, 'ok');
+    closeSheet();
+  };
+
+  // Vérification de l'existence de la carte dans chaque langue.
+  const chips = $$('#langChips .chip', body);
+  const checks = await Promise.all(chips.map(async (chip) => {
+    const l = chip.dataset.lang;
+    const c = l === lang ? card : await api.getCard(l, id).catch(() => null);
+    chip.classList.remove('pending');
+    if (c) {
+      chip.classList.add('ok');
+      chip.title = `${api.LANGS[l].label} : ${c.name}`;
+      if (l !== lang) chip.onclick = () => showCard(l, id);
+    } else {
+      chip.classList.add('off');
+      chip.disabled = true;
+      chip.title = `Non éditée en ${api.LANGS[l].label} (ou absente de la base)`;
+    }
+    return c ? `${api.LANGS[l].flag} ${c.name}` : null;
+  }));
+  const note = $('#langNote', body);
+  if (note) note.innerHTML = `Existe en : ${checks.filter(Boolean).map(esc).join(' · ')}<br><span class="muted">Touchez une langue pour voir la fiche correspondante.</span>`;
+}
+
+function pricesHtml(card, lang) {
+  const cm = card.pricing?.cardmarket;
+  const tp = card.pricing?.tcgplayer;
+  if (!cm && !tp) {
+    return `<p class="empty small">Pas de cote disponible pour cette carte.</p>
+      <a class="btn ghost" target="_blank" rel="noopener" href="${api.cardmarketUrl(card, lang)}">Chercher sur Cardmarket ↗</a>`;
+  }
+  const row = (label, v, cur) => (v != null ? `<tr><td>${label}</td><td>${money(v, cur)}</td></tr>` : '');
+  let html = '<div class="prices">';
+  if (cm) {
+    html += `<div class="price-box">
+      <div class="price-main"><small>Cardmarket · tendance</small><strong>${money(cm.trend ?? cm.avg, 'EUR')}</strong></div>
+      <table>
+        ${row('Prix bas', cm.low, 'EUR')}
+        ${row('Moyenne 1 j', cm.avg1, 'EUR')}
+        ${row('Moyenne 7 j', cm.avg7, 'EUR')}
+        ${row('Moyenne 30 j', cm.avg30, 'EUR')}
+        ${row('Reverse · tendance', cm['trend-holo'], 'EUR')}
+        ${row('Reverse · prix bas', cm['low-holo'], 'EUR')}
+      </table>
+      <small class="muted">MAJ ${dateFr(cm.updated)}</small>
+    </div>`;
+  }
+  if (tp) {
+    const labels = { normal: 'Normale', holofoil: 'Holo', 'reverse-holofoil': 'Reverse', '1stEditionHolofoil': '1re éd. holo', '1stEditionNormal': '1re éd.' };
+    const rows = Object.entries(labels).map(([k, l]) => row(l, tp[k]?.marketPrice ?? tp[k]?.midPrice, 'USD')).join('');
+    if (rows) {
+      html += `<div class="price-box">
+        <div class="price-main"><small>TCGplayer · marché (US)</small></div>
+        <table>${rows}</table>
+        <small class="muted">MAJ ${dateFr(tp.updated)}</small>
+      </div>`;
+    }
+  }
+  html += `</div>
+    <p class="muted small">Cote Cardmarket toutes langues confondues : une carte japonaise ou allemande peut se vendre plus ou moins cher que l'anglaise ou la française.</p>
+    <a class="btn ghost" target="_blank" rel="noopener" href="${api.cardmarketUrl(card, lang)}">Voir les offres sur Cardmarket ↗</a>`;
+  return html;
+}
+
+function entryFromCard(card, lang, { variant, condition, qty, buyPrice }) {
+  const now = new Date().toISOString();
+  return {
+    uid: db.uid(),
+    cardId: card.id,
+    lang,
+    name: card.name,
+    setId: card.set?.id ?? api.setIdOf(card.id),
+    setName: card.set?.name ?? '',
+    localId: card.localId,
+    total: card.set?.cardCount?.official ?? null,
+    image: card.image ?? null,
+    rarity: card.rarity ?? '',
+    variant, condition, qty, buyPrice,
+    price: api.priceOf(card, variant),
+    addedAt: now,
+    updatedAt: now,
+  };
+}
+
+// --- Recherche manuelle -------------------------------------------------------------
+
+let lastSearch = { q: '', lang: null };
+
+function renderSearch() {
+  const lang = lastSearch.lang || settings.cardLang;
+  view.innerHTML = `
+    <section class="page">
+      <h1>Recherche</h1>
+      <form class="search-bar" id="searchForm">
+        <input class="input" name="q" placeholder="Nom de la carte (ex. Dracaufeu)" value="${esc(lastSearch.q)}" autocomplete="off" enterkeyhint="search">
+        <select class="input" name="lang">${langOptions(lang)}</select>
+        <button class="btn primary">OK</button>
+      </form>
+      <p class="muted small">Astuce : ajoutez le numéro, ex. « Pikachu 25 » ou « Pikachu 25/165 ».</p>
+      <div id="results"></div>
+    </section>`;
+  const form = $('#searchForm');
+  form.onsubmit = (e) => { e.preventDefault(); doSearch(form.q.value, form.lang.value); };
+  if (lastSearch.q) doSearch(lastSearch.q, lang);
+  else setTimeout(() => form.q.focus(), 50);
+}
+
+async function doSearch(raw, lang) {
+  lastSearch = { q: raw, lang };
+  const out = $('#results');
+  const q = raw.trim();
+  if (q.length < 2) { out.innerHTML = ''; return; }
+  out.innerHTML = `<div class="loader">Recherche…</div>`;
+  try {
+    const m = q.match(/^(.*?)\s*#?(\d{1,3})(?:\s*\/\s*(\d{1,3}))?\s*$/);
+    const list = m && m[1]
+      ? await api.identify({ lang, name: m[1], number: m[2], total: m[3] })
+      : await api.searchCards(lang, q);
+    if (!list.length) { out.innerHTML = `<p class="empty">Aucun résultat.</p>`; return; }
+    // Les plus récentes d'abord quand la recherche est uniquement par nom.
+    const sorted = m && m[1] ? list : api.sortRecent(list).slice(0, 200);
+    out.innerHTML = `<p class="muted small">${list.length} résultat(s)</p>${await cardGrid(sorted, lang)}`;
+    bindGrid(out, lang);
+  } catch (err) {
+    out.innerHTML = `<p class="empty">Erreur réseau : ${esc(err.message)}</p>`;
+  }
+}
+
+// --- Collection ----------------------------------------------------------------------
+
+let colState = { q: '', sort: 'added', lang: '' };
+
+async function renderCollection() {
+  const items = await db.getAll();
+  const sum = (arr, f) => arr.reduce((n, x) => n + f(x), 0);
+  const totalsByCur = {};
+  for (const e of items) if (e.price) totalsByCur[e.price.currency] = (totalsByCur[e.price.currency] || 0) + e.price.value * e.qty;
+  const spent = sum(items, (e) => (e.buyPrice || 0) * e.qty);
+
+  view.innerHTML = `
+    <section class="page">
+      <h1>Ma collection</h1>
+      <div class="stats">
+        <div><small>Valeur estimée</small><strong>${money(totalsByCur.EUR || 0, 'EUR')}</strong>${totalsByCur.USD ? `<small>+ ${money(totalsByCur.USD, 'USD')}</small>` : ''}</div>
+        <div><small>Cartes</small><strong>${sum(items, (e) => e.qty)}</strong><small>${new Set(items.map((e) => e.cardId)).size} différentes</small></div>
+        <div><small>Investi</small><strong>${money(spent, 'EUR')}</strong></div>
+      </div>
+      <div class="toolbar">
+        <input class="input" id="colQ" placeholder="Filtrer…" value="${esc(colState.q)}">
+        <select class="input" id="colLang"><option value="">Toutes langues</option>${Object.entries(api.LANGS).map(([k, v]) => `<option value="${k}" ${k === colState.lang ? 'selected' : ''}>${v.flag} ${k.toUpperCase()}</option>`).join('')}</select>
+        <select class="input" id="colSort">
+          ${[['added', 'Récents'], ['value', 'Valeur'], ['name', 'Nom'], ['set', 'Extension']].map(([k, l]) => `<option value="${k}" ${k === colState.sort ? 'selected' : ''}>${l}</option>`).join('')}
+        </select>
+      </div>
+      <button class="btn ghost wide" id="refreshBtn" ${items.length ? '' : 'disabled'}>↻ Actualiser les cotes</button>
+      <div id="colGrid"></div>
+    </section>`;
+
+  const draw = () => {
+    const q = api.normalize(colState.q);
+    let list = items.filter((e) => (!colState.lang || e.lang === colState.lang) &&
+      (!q || api.normalize(`${e.name} ${e.setName} ${e.localId}`).includes(q)));
+    const val = (e) => (e.price?.value || 0) * (e.price?.currency === 'USD' ? 0.92 : 1);
+    list.sort({
+      added: (a, b) => b.addedAt.localeCompare(a.addedAt),
+      value: (a, b) => val(b) - val(a),
+      name: (a, b) => a.name.localeCompare(b.name, 'fr'),
+      set: (a, b) => a.setName.localeCompare(b.setName, 'fr') || parseInt(a.localId, 10) - parseInt(b.localId, 10),
+    }[colState.sort]);
+    $('#colGrid').innerHTML = list.length
+      ? `<div class="grid">${list.map((e) => `
+          <button class="tile" data-uid="${e.uid}">
+            <img loading="lazy" src="${api.img(e.image)}" alt="">
+            ${e.qty > 1 ? `<span class="qty">×${e.qty}</span>` : ''}
+            <span class="flag">${api.LANGS[e.lang]?.flag ?? e.lang}</span>
+            <b>${esc(e.name)}</b>
+            <small>${esc(e.setName)} · ${esc(e.localId)}${e.variant !== 'normal' ? ' · ' + api.VARIANTS[e.variant] : ''}</small>
+            <span class="price">${e.price ? money(e.price.value, e.price.currency) : '—'}</span>
+          </button>`).join('')}</div>`
+      : `<p class="empty">${items.length ? 'Aucune carte ne correspond au filtre.' : 'Votre collection est vide.<br>Scannez une carte pour commencer !'}</p>
+         ${items.length ? '' : '<a class="btn primary" href="#/scan">Scanner une carte</a>'}`;
+    $$('.tile[data-uid]').forEach((b) => { b.onclick = () => showEntry(b.dataset.uid); });
+  };
+  draw();
+
+  $('#colQ').oninput = (e) => { colState.q = e.target.value; draw(); };
+  $('#colSort').onchange = (e) => { colState.sort = e.target.value; draw(); };
+  $('#colLang').onchange = (e) => { colState.lang = e.target.value; draw(); };
+  $('#refreshBtn').onclick = () => refreshPrices(items);
+}
+
+async function refreshPrices(items) {
+  const btn = $('#refreshBtn');
+  btn.disabled = true;
+  api.clearCache();
+  let done = 0, failed = 0;
+  const queue = [...items];
+  const worker = async () => {
+    while (queue.length) {
+      const e = queue.shift();
+      try {
+        const card = await api.getCard(e.lang, e.cardId);
+        if (card) {
+          e.price = api.priceOf(card, e.variant);
+          e.image ??= card.image;
+          e.updatedAt = new Date().toISOString();
+          await db.put(e);
+        }
+      } catch { failed++; }
+      done++;
+      btn.textContent = `Actualisation… ${done}/${items.length}`;
+    }
+  };
+  await Promise.all(Array.from({ length: 4 }, worker));
+  toast(failed ? `Cotes actualisées (${failed} échec(s))` : 'Cotes actualisées ✓', failed ? 'warn' : 'ok');
+  renderCollection();
+}
+
+async function showEntry(uid) {
+  const e = await db.get(uid);
+  if (!e) return;
+  const gain = e.price && e.buyPrice != null && e.price.currency === 'EUR' ? (e.price.value - e.buyPrice) * e.qty : null;
+  const body = openSheet(`
+    <div class="detail">
+      <img class="detail-img" src="${api.img(e.image, 'high')}" alt="${esc(e.name)}">
+      <div class="detail-info">
+        <h2>${esc(e.name)}</h2>
+        <p class="muted">${esc(e.setName)} · n° ${esc(e.localId)}${e.total ? '/' + e.total : ''}</p>
+        <p class="tags"><span class="badge">${api.LANGS[e.lang]?.flag ?? ''} ${api.LANGS[e.lang]?.label ?? e.lang}</span>${e.rarity ? `<span class="badge">${esc(e.rarity)}</span>` : ''}</p>
+        <div class="price-main big"><small>Cote unitaire${e.price ? ' · ' + e.price.source : ''}</small><strong>${e.price ? money(e.price.value, e.price.currency) : '—'}</strong>
+          ${e.qty > 1 && e.price ? `<small>Total ×${e.qty} : ${money(e.price.value * e.qty, e.price.currency)}</small>` : ''}
+          ${gain != null ? `<small class="${gain >= 0 ? 'pos' : 'neg'}">${gain >= 0 ? '+' : ''}${money(gain)} vs achat</small>` : ''}
+        </div>
+        <p class="muted small">Ajoutée le ${dateFr(e.addedAt)}${e.price?.updated ? ` · cote du ${dateFr(e.price.updated)}` : ''}</p>
+      </div>
+    </div>
+    <form class="form" id="editForm">
+      <div class="row">
+        <label>Variante<select class="input" name="variant">${Object.entries(api.VARIANTS).map(([k, v]) => `<option value="${k}" ${k === e.variant ? 'selected' : ''}>${v}</option>`).join('')}</select></label>
+        <label>État<select class="input" name="condition">${Object.entries(CONDITIONS).map(([k, v]) => `<option value="${k}" ${k === e.condition ? 'selected' : ''}>${v}</option>`).join('')}</select></label>
+      </div>
+      <div class="row">
+        <label>Quantité<input class="input" name="qty" type="number" min="0" value="${e.qty}" inputmode="numeric"></label>
+        <label>Prix d'achat (€)<input class="input" name="buyPrice" type="number" min="0" step="0.01" value="${e.buyPrice ?? ''}" inputmode="decimal"></label>
+      </div>
+      <div class="row">
+        <button class="btn primary">Enregistrer</button>
+        <button type="button" class="btn ghost" id="openCard">Fiche & cote</button>
+      </div>
+      <button type="button" class="btn danger" id="delBtn">Retirer de la collection</button>
+    </form>`);
+
+  const form = $('#editForm', body);
+  form.onsubmit = async (ev) => {
+    ev.preventDefault();
+    const f = Object.fromEntries(new FormData(form));
+    const qty = parseInt(f.qty, 10) || 0;
+    if (qty <= 0) { await db.remove(uid); toast('Carte retirée'); closeSheet(); renderCollection(); return; }
+    const variantChanged = f.variant !== e.variant;
+    Object.assign(e, { variant: f.variant, condition: f.condition, qty, buyPrice: f.buyPrice === '' ? null : parseFloat(f.buyPrice), updatedAt: new Date().toISOString() });
+    if (variantChanged) {
+      const card = await api.getCard(e.lang, e.cardId).catch(() => null);
+      if (card) e.price = api.priceOf(card, e.variant);
+    }
+    await db.put(e);
+    toast('Enregistré ✓', 'ok');
+    closeSheet();
+    renderCollection();
+  };
+  $('#openCard', body).onclick = () => showCard(e.lang, e.cardId);
+  $('#delBtn', body).onclick = async () => {
+    if (!confirm(`Retirer ${e.name} de la collection ?`)) return;
+    await db.remove(uid);
+    toast('Carte retirée');
+    closeSheet();
+    renderCollection();
+  };
+}
+
+// --- Réglages ------------------------------------------------------------------------
+
+function renderSettings() {
+  const standalone = matchMedia('(display-mode: standalone)').matches || navigator.standalone;
+  view.innerHTML = `
+    <section class="page">
+      <h1>Réglages</h1>
+      <div class="card-panel form">
+        <label>Langue par défaut des cartes<select class="input" id="setLang">${langOptions(settings.cardLang)}</select></label>
+        <fieldset>
+          <legend>Langues de lecture (OCR)</legend>
+          <div class="checks">
+            ${Object.entries(OCR_LANGS).map(([k, v]) => `<label class="check"><input type="checkbox" value="${k}" ${settings.ocrLangs.includes(k) ? 'checked' : ''}> ${v}</label>`).join('')}
+          </div>
+          <p class="muted small">Chaque langue ajoutée télécharge ~2 à 10 Mo une seule fois. Moins de langues = lecture plus rapide.</p>
+        </fieldset>
+      </div>
+
+      <h3>Sauvegarde</h3>
+      <div class="card-panel">
+        <p class="muted small">La collection est stockée uniquement sur cet appareil. Exportez-la régulièrement.</p>
+        <div class="row">
+          <button class="btn ghost" id="exportBtn">Exporter (JSON)</button>
+          <label class="btn ghost">Importer<input type="file" accept="application/json,.json" hidden id="importInput"></label>
+        </div>
+        <button class="btn ghost wide" id="csvBtn">Exporter en CSV (tableur)</button>
+        <button class="btn danger wide" id="wipeBtn">Effacer toute la collection</button>
+      </div>
+
+      <h3>Installer l'application</h3>
+      <div class="card-panel small">
+        ${standalone ? '<p>✓ L\'application est installée.</p>' : `
+        <p><b>Android (Chrome)</b> : menu ⋮ → « Installer l'application » (ou bouton Installer en haut).</p>
+        <p><b>iPhone (Safari)</b> : bouton Partager → « Sur l'écran d'accueil ».</p>`}
+      </div>
+
+      <p class="muted small credits">Données et images : <a href="https://tcgdex.dev" target="_blank" rel="noopener">TCGdex</a>. Cotes Cardmarket / TCGplayer fournies par TCGdex, à titre indicatif.
+      Lecture de texte : Tesseract.js. Pokémon et les noms associés sont des marques de Nintendo, The Pokémon Company et Creatures — application non officielle.</p>
+    </section>`;
+
+  $('#setLang').onchange = (e) => { settings.cardLang = e.target.value; db.saveSettings(settings); toast('Enregistré ✓', 'ok'); };
+  $$('.checks input').forEach((cb) => {
+    cb.onchange = () => {
+      const langs = $$('.checks input:checked').map((c) => c.value);
+      if (!langs.length) { cb.checked = true; return toast('Gardez au moins une langue.', 'warn'); }
+      settings.ocrLangs = langs;
+      db.saveSettings(settings);
+    };
+  });
+  $('#exportBtn').onclick = async () => {
+    const items = await db.getAll();
+    download(`pokecollec-${new Date().toISOString().slice(0, 10)}.json`, JSON.stringify({ app: 'pokecollec', version: 1, items }, null, 2), 'application/json');
+  };
+  $('#csvBtn').onclick = async () => {
+    const items = await db.getAll();
+    const cols = ['name', 'setName', 'localId', 'total', 'lang', 'variant', 'condition', 'qty', 'buyPrice', 'price', 'currency', 'cardId'];
+    const cell = (v) => `"${String(v ?? '').replace(/"/g, '""')}"`;
+    const rows = items.map((e) => cols.map((c) => cell(c === 'price' ? e.price?.value : c === 'currency' ? e.price?.currency : e[c])).join(';'));
+    download(`pokecollec-${new Date().toISOString().slice(0, 10)}.csv`, '﻿' + [cols.join(';'), ...rows].join('\n'), 'text/csv');
+  };
+  $('#importInput').onchange = async (ev) => {
+    const file = ev.target.files[0];
+    if (!file) return;
+    try {
+      const data = JSON.parse(await file.text());
+      const items = (Array.isArray(data) ? data : data.items || []).filter((i) => i && i.uid && i.cardId && i.lang);
+      if (!items.length) throw new Error('aucune carte valide');
+      await db.putMany(items);
+      toast(`${items.length} carte(s) importée(s) ✓`, 'ok');
+    } catch (err) {
+      toast(`Import impossible : ${err.message}`, 'warn');
+    }
+    ev.target.value = '';
+  };
+  $('#wipeBtn').onclick = async () => {
+    if (!confirm('Effacer définitivement toute la collection de cet appareil ?')) return;
+    await db.clear();
+    toast('Collection effacée');
+  };
+}
+
+function download(name, content, type) {
+  const url = URL.createObjectURL(new Blob([content], { type }));
+  const a = Object.assign(document.createElement('a'), { href: url, download: name });
+  document.body.append(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+// --- PWA : installation + service worker ----------------------------------------------
+
+let installEvent = null;
+window.addEventListener('beforeinstallprompt', (e) => {
+  e.preventDefault();
+  installEvent = e;
+  $('#installBtn').hidden = false;
+});
+$('#installBtn').onclick = async () => {
+  if (!installEvent) return;
+  installEvent.prompt();
+  await installEvent.userChoice;
+  installEvent = null;
+  $('#installBtn').hidden = true;
+};
+
+if ('serviceWorker' in navigator && location.protocol !== 'file:') {
+  navigator.serviceWorker.register('sw.js').catch((err) => console.warn('SW', err));
+}
+
+route();

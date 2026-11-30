@@ -1,0 +1,188 @@
+// Accès à l'API publique TCGdex (https://tcgdex.dev) : cartes, extensions, cotes.
+const BASE = 'https://api.tcgdex.net/v2';
+const memo = new Map();
+
+export const LANGS = {
+  fr: { label: 'Français', flag: '🇫🇷' },
+  en: { label: 'English', flag: '🇬🇧' },
+  de: { label: 'Deutsch', flag: '🇩🇪' },
+  es: { label: 'Español', flag: '🇪🇸' },
+  it: { label: 'Italiano', flag: '🇮🇹' },
+  pt: { label: 'Português', flag: '🇵🇹' },
+  ja: { label: '日本語', flag: '🇯🇵' },
+};
+
+export const VARIANTS = {
+  normal: 'Normale',
+  holo: 'Holo',
+  reverse: 'Reverse',
+  firstEdition: '1re édition',
+};
+
+/** Vide le cache mémoire (pour forcer la mise à jour des cotes). */
+export const clearCache = () => memo.clear();
+
+async function get(path) {
+  if (memo.has(path)) return memo.get(path);
+  const p = fetch(BASE + path).then((r) => {
+    if (r.status === 404) return null;
+    if (!r.ok) throw new Error(`TCGdex HTTP ${r.status}`);
+    return r.json();
+  });
+  memo.set(path, p);
+  p.catch(() => memo.delete(path));
+  return p;
+}
+
+// Les cartes TCG Pocket (jeu mobile) n'existent pas en physique : on les écarte.
+const isPocket = (c) => /\/tcgp\//.test(c.image || c.symbol || c.logo || '') || /^(A\d|P-A|B\d)/.test(c.id);
+
+export async function getSets(lang) {
+  const sets = (await get(`/${lang}/sets`)) || [];
+  return sets.filter((s) => !isPocket(s));
+}
+export const getSet = (lang, id) => get(`/${lang}/sets/${encodeURIComponent(id)}`);
+export const getCard = (lang, id) => get(`/${lang}/cards/${encodeURIComponent(id)}`);
+
+export async function searchCards(lang, name, limit = 0) {
+  const q = `/${lang}/cards?name=${encodeURIComponent(name)}${limit ? `&pagination:itemsPerPage=${limit}` : ''}`;
+  const res = (await get(q)) || [];
+  return res.filter((c) => !isPocket(c));
+}
+
+export async function setName(lang, setId) {
+  const sets = await getSets(lang).catch(() => []);
+  return sets.find((s) => s.id === setId)?.name ?? setId;
+}
+
+export const setIdOf = (cardId) => cardId.slice(0, cardId.lastIndexOf('-'));
+
+export function img(base, quality = 'low') {
+  return base ? `${base}/${quality}.webp` : 'icons/icon.svg';
+}
+
+// --- Identification d'une carte à partir du texte reconnu -----------------
+
+export function normalize(s) {
+  return (s || '').normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase().replace(/[^a-z0-9぀-ヿ一-龯]/g, '');
+}
+
+function similarity(a, b) {
+  a = normalize(a); b = normalize(b);
+  if (!a || !b) return 0;
+  if (a === b) return 1;
+  if (a.includes(b) || b.includes(a)) return 0.85;
+  const d = levenshtein(a, b);
+  return 1 - d / Math.max(a.length, b.length);
+}
+
+function levenshtein(a, b) {
+  const row = Array.from({ length: b.length + 1 }, (_, i) => i);
+  for (let i = 1; i <= a.length; i++) {
+    let prev = row[0]; row[0] = i;
+    for (let j = 1; j <= b.length; j++) {
+      const tmp = row[j];
+      row[j] = Math.min(row[j] + 1, row[j - 1] + 1, prev + (a[i - 1] === b[j - 1] ? 0 : 1));
+      prev = tmp;
+    }
+  }
+  return row[b.length];
+}
+
+// Ères de la plus récente à la plus ancienne : à égalité, la carte la plus récente est privilégiée.
+const ERAS = ['me', 'sv', 'swsh', 'sm', 'xy', 'bw', 'col', 'hgss', 'pl', 'dp', 'ex', 'pop', 'ecard', 'neo', 'gym', 'base', 'lc'];
+function eraRank(setId) {
+  const i = ERAS.findIndex((p) => new RegExp(`^${p}\\d`, 'i').test(setId));
+  return i < 0 ? 0 : ERAS.length - i;
+}
+
+/** Trie des cartes de la plus récente à la plus ancienne (approximation par ère). */
+export const sortRecent = (list) => [...list].sort((a, b) => eraRank(setIdOf(b.id)) - eraRank(setIdOf(a.id)));
+
+const sameNumber = (localId, n) => parseInt(localId, 10) === n || String(localId).toLowerCase() === String(n).toLowerCase();
+
+/**
+ * Retrouve les cartes candidates à partir du nom, du numéro et du total de l'extension.
+ * Exemple : { lang: 'fr', name: 'Fouinar', number: '136', total: '189' }
+ */
+export async function identify({ lang, name, number, total }) {
+  const n = number ? parseInt(number, 10) : null;
+  const t = total ? parseInt(total, 10) : null;
+  const allSets = await getSets(lang);
+  let sets = t ? allSets.filter((s) => s.cardCount?.official === t || s.cardCount?.total === t) : [];
+  // Total mal lu (ex. « 19 » au lieu de « 191 ») : on élargit aux totaux qui commencent pareil.
+  if (t && t < 100) sets = sets.concat(allSets.filter((s) => s.cardCount?.official >= 100 && String(s.cardCount.official).startsWith(String(t))));
+  const setIds = new Set(sets.map((s) => s.id));
+  let results = [];
+
+  // 1) Recherche par nom (nom complet, mots les plus longs, puis sans la dernière lettre souvent mal lue).
+  const tries = [];
+  if (name && name.trim().length >= 3) {
+    const full = name.trim();
+    const words = full.split(/\s+/).filter((w) => w.length >= 4).sort((a, b) => b.length - a.length).slice(0, 2);
+    tries.push(full, ...words.filter((w) => w !== full));
+    words.filter((w) => w.length >= 5).forEach((w) => tries.push(w.slice(0, -1)));
+  }
+  for (const q of [...new Set(tries)]) {
+    let found = await searchCards(lang, q).catch(() => []);
+    if (n != null) found = found.filter((c) => sameNumber(c.localId, n));
+    if (setIds.size) {
+      const inSet = found.filter((c) => setIds.has(setIdOf(c.id)));
+      if (inSet.length || n != null) found = inSet.length ? inSet : found;
+    }
+    if (found.length) { results = found; break; }
+  }
+
+  // 2) Sinon : parcours des extensions dont le total correspond, carte n° N.
+  if (!results.length && n != null && sets.length) {
+    const details = await Promise.all(sets.slice(0, 15).map((s) => getSet(lang, s.id).catch(() => null)));
+    for (const d of details) {
+      for (const c of d?.cards || []) if (sameNumber(c.localId, n)) results.push(c);
+    }
+  }
+
+  // Tri : nom le plus proche, puis extension la plus récente.
+  const score = (c) => (name ? similarity(c.name, name) : 0) + eraRank(setIdOf(c.id)) / 1000;
+  results.sort((a, b) => score(b) - score(a));
+  return results.slice(0, 40);
+}
+
+// --- Cotes -----------------------------------------------------------------
+
+/** Prix de référence d'une carte pour une variante (Cardmarket € prioritaire, sinon TCGplayer $). */
+export function priceOf(card, variant = 'normal') {
+  const p = card?.pricing;
+  const cm = p?.cardmarket;
+  if (cm) {
+    const v = variant === 'reverse'
+      ? cm['trend-holo'] ?? cm['avg30-holo'] ?? cm.trend ?? cm.avg
+      : cm.trend ?? cm.avg30 ?? cm.avg;
+    if (v != null) return { value: v, currency: 'EUR', source: 'Cardmarket', updated: cm.updated };
+  }
+  const tp = p?.tcgplayer;
+  if (tp) {
+    const keys = {
+      normal: ['normal', 'holofoil'],
+      holo: ['holofoil', 'normal'],
+      reverse: ['reverse-holofoil', 'holofoil', 'normal'],
+      firstEdition: ['1stEditionHolofoil', '1stEditionNormal', 'holofoil'],
+    }[variant] || ['normal'];
+    for (const k of keys) {
+      const v = tp[k]?.marketPrice ?? tp[k]?.midPrice;
+      if (v != null) return { value: v, currency: 'USD', source: 'TCGplayer', updated: tp.updated };
+    }
+  }
+  return null;
+}
+
+export function availableVariants(card) {
+  const v = card?.variants || {};
+  const list = Object.keys(VARIANTS).filter((k) => v[k]);
+  return list.length ? list : ['normal'];
+}
+
+export function cardmarketUrl(card, lang) {
+  const site = ['fr', 'de', 'es', 'it'].includes(lang) ? lang : 'en';
+  const q = `${card.name} ${card.localId ?? ''}`.trim();
+  return `https://www.cardmarket.com/${site}/Pokemon/Products/Search?searchString=${encodeURIComponent(q)}`;
+}

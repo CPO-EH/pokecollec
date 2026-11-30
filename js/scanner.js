@@ -1,0 +1,253 @@
+// Caméra + reconnaissance de texte (OCR Tesseract.js) pour identifier une carte.
+const TESSERACT_URL = 'https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/tesseract.min.js';
+const CARD_RATIO = 63 / 88; // largeur / hauteur d'une carte
+
+let stream = null;
+
+export async function startCamera(video) {
+  if (!navigator.mediaDevices?.getUserMedia) throw new Error('Caméra indisponible (HTTPS requis).');
+  stopCamera();
+  stream = await navigator.mediaDevices.getUserMedia({
+    audio: false,
+    video: { facingMode: { ideal: 'environment' }, width: { ideal: 1920 }, height: { ideal: 1080 } },
+  });
+  video.srcObject = stream;
+  await video.play();
+  // Mise au point continue si le téléphone le permet.
+  const track = stream.getVideoTracks()[0];
+  const caps = track.getCapabilities?.() || {};
+  if (caps.focusMode?.includes('continuous')) track.applyConstraints({ advanced: [{ focusMode: 'continuous' }] }).catch(() => {});
+  return track;
+}
+
+export function stopCamera() {
+  stream?.getTracks().forEach((t) => t.stop());
+  stream = null;
+}
+
+export async function setTorch(on) {
+  const track = stream?.getVideoTracks()[0];
+  if (!track?.getCapabilities?.().torch) return false;
+  await track.applyConstraints({ advanced: [{ torch: on }] });
+  return true;
+}
+
+/** Capture la zone du cadre (élément `frame` superposé à la vidéo) dans un canvas. */
+export function captureFrame(video, frame) {
+  const vr = video.getBoundingClientRect();
+  const fr = frame.getBoundingClientRect();
+  const vw = video.videoWidth, vh = video.videoHeight;
+  // La vidéo est affichée en object-fit: cover → calcul de l'échelle et du décalage.
+  const scale = Math.max(vr.width / vw, vr.height / vh);
+  const offX = (vw * scale - vr.width) / 2;
+  const offY = (vh * scale - vr.height) / 2;
+  const sx = (fr.left - vr.left + offX) / scale;
+  const sy = (fr.top - vr.top + offY) / scale;
+  const sw = fr.width / scale;
+  const sh = fr.height / scale;
+  const canvas = document.createElement('canvas');
+  canvas.width = Math.round(sw);
+  canvas.height = Math.round(sh);
+  canvas.getContext('2d').drawImage(video, sx, sy, sw, sh, 0, 0, canvas.width, canvas.height);
+  return canvas;
+}
+
+/** Charge une photo importée ; si elle est plus large qu'une carte, on garde la zone centrale. */
+export async function fileToCanvas(file) {
+  const bmp = await createImageBitmap(file, { imageOrientation: 'from-image' }).catch(async () => {
+    const im = new Image();
+    im.src = URL.createObjectURL(file);
+    await im.decode();
+    return im;
+  });
+  const w = bmp.width, h = bmp.height;
+  let sw = w, sh = h;
+  if (w / h > CARD_RATIO * 1.25) sw = h * CARD_RATIO;
+  else if (w / h < CARD_RATIO / 1.25) sh = w / CARD_RATIO;
+  const canvas = document.createElement('canvas');
+  const max = 1600;
+  const k = Math.min(1, max / Math.max(sw, sh));
+  canvas.width = Math.round(sw * k);
+  canvas.height = Math.round(sh * k);
+  canvas.getContext('2d').drawImage(bmp, (w - sw) / 2, (h - sh) / 2, sw, sh, 0, 0, canvas.width, canvas.height);
+  return canvas;
+}
+
+/** Découpe une bande horizontale (fractions de hauteur), agrandie et en niveaux de gris. */
+function band(src, y0, y1, targetW = 1400, x0 = 0, x1 = 1) {
+  const sy = src.height * y0, sh = src.height * (y1 - y0);
+  const sx = src.width * x0, sw = src.width * (x1 - x0);
+  const k = targetW / sw;
+  const c = document.createElement('canvas');
+  c.width = targetW;
+  c.height = Math.round(sh * k);
+  const ctx = c.getContext('2d', { willReadFrequently: true });
+  ctx.drawImage(src, sx, sy, sw, sh, 0, 0, c.width, c.height);
+  const img = ctx.getImageData(0, 0, c.width, c.height);
+  const d = img.data;
+  let min = 255, max = 0;
+  for (let i = 0; i < d.length; i += 4) {
+    const g = 0.299 * d[i] + 0.587 * d[i + 1] + 0.114 * d[i + 2];
+    d[i] = g;
+    if (g < min) min = g;
+    if (g > max) max = g;
+  }
+  const range = Math.max(1, max - min);
+  for (let i = 0; i < d.length; i += 4) {
+    const g = ((d[i] - min) * 255) / range;
+    d[i] = d[i + 1] = d[i + 2] = g;
+  }
+  ctx.putImageData(img, 0, 0);
+  return c;
+}
+
+// --- Tesseract -------------------------------------------------------------
+
+let workerPromise = null;
+let workerLangs = '';
+let progressHandler = null;
+
+function loadScript(src) {
+  if (window.Tesseract) return Promise.resolve();
+  return new Promise((resolve, reject) => {
+    const s = document.createElement('script');
+    s.src = src;
+    s.onload = resolve;
+    s.onerror = () => reject(new Error('Impossible de charger le moteur OCR (connexion ?)'));
+    document.head.append(s);
+  });
+}
+
+async function getWorker(langs) {
+  const key = langs.join('+');
+  if (workerPromise && workerLangs === key) return workerPromise;
+  if (workerPromise) (await workerPromise.catch(() => null))?.terminate();
+  await loadScript(TESSERACT_URL);
+  workerLangs = key;
+  workerPromise = window.Tesseract.createWorker(langs, 1, {
+    logger: (m) => progressHandler?.(m),
+  });
+  workerPromise.catch(() => { workerPromise = null; });
+  return workerPromise;
+}
+
+/** Précharge le moteur OCR en tâche de fond. */
+export function warmUp(langs) {
+  getWorker(langs).catch(() => {});
+}
+
+// --- Analyse du texte ------------------------------------------------------
+
+const LANG_KEYWORDS = {
+  fr: ['faiblesse', 'resistance', 'retraite', 'talent', 'niveau', 'evolue', 'dresseur', 'pv', 'illus'],
+  en: ['weakness', 'resistance', 'retreat', 'ability', 'stage', 'evolves', 'basic', 'trainer', 'hp'],
+  de: ['schwache', 'resistenz', 'ruckzug', 'fahigkeit', 'phase', 'entwickelt', 'basis', 'trainer', 'kp'],
+  es: ['debilidad', 'resistencia', 'retirada', 'habilidad', 'fase', 'evoluciona', 'basico', 'entrenador', 'ps'],
+  it: ['debolezza', 'resistenza', 'ritirata', 'abilita', 'fase', 'evolve', 'base', 'allenatore', 'ps'],
+  pt: ['fraqueza', 'resistencia', 'recuo', 'habilidade', 'estagio', 'evolui', 'basico', 'treinador', 'ps'],
+};
+
+export function detectLanguage(text) {
+  if (/[぀-ヿ]{2,}/.test(text)) return 'ja';
+  const words = new Set(
+    text.normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase().split(/[^a-z]+/).filter(Boolean)
+  );
+  let best = null, bestScore = 0;
+  for (const [lang, kws] of Object.entries(LANG_KEYWORDS)) {
+    const score = kws.reduce((acc, k) => acc + (words.has(k) ? (k.length <= 3 ? 1 : 2) : 0), 0);
+    if (score > bestScore) { best = lang; bestScore = score; }
+  }
+  return bestScore >= 2 ? best : null;
+}
+
+const STOP = new Set([
+  'base', 'basic', 'de', 'niveau', 'stage', 'phase', 'fase', 'basico', 'basis', 'estagio', 'evolue', 'evolves',
+  'from', 'evolution', 'pv', 'hp', 'kp', 'ps', 'pokemon', 'trainer', 'dresseur', 'supporter', 'objet', 'item',
+  'stade', 'stadium', 'energie', 'energy', 'tera', 'ex', 'gx', 'vmax', 'vstar', 'v', 'illus', 'en', 'of', 'du',
+  'restaure', 'restored', 'outil', 'tool', 'mega', 'break', 'prism', 'star', 'lv', 'niv',
+]);
+
+// Suffixes qui font partie du nom (Dracaufeu-ex, Pikachu V…) : gardés s'ils suivent un nom.
+const SUFFIX = new Set(['ex', 'gx', 'v', 'vmax', 'vstar', 'break']);
+const plain = (w) => w.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase();
+
+function cleanName(line) {
+  const tokens = (line || '')
+    .replace(/(\p{L})\s*[&€@]\s*[xX](?!\p{L})/gu, '$1 ex') // « ex » stylisé souvent lu « &X »
+    .replace(/[^\p{L}\s'’.-]/gu, ' ')
+    .split(/\s+/)
+    .map((w) => w.replace(/^[^\p{L}]+|[^\p{L}]+$/gu, ''))
+    .filter(Boolean);
+  const words = [];
+  for (const w of tokens) {
+    const p = plain(w);
+    if (words.length && SUFFIX.has(p)) { words.push(p === 'ex' ? 'ex' : w.toUpperCase()); break; }
+    if (w.length >= 3 && /\p{L}{3}/u.test(w) && !STOP.has(p.replace(/[.-]$/, ''))) words.push(w);
+    if (words.length === 3) break;
+  }
+  return words.join(' ');
+}
+
+function pickName(data) {
+  const lines = (data.lines || []).filter((l) => /\p{L}{3}/u.test(l.text) && l.confidence > 30);
+  if (lines.length) {
+    // Le nom est le texte le plus grand en haut de la carte.
+    const sorted = [...lines].sort((a, b) => (b.bbox.y1 - b.bbox.y0) - (a.bbox.y1 - a.bbox.y0));
+    for (const l of sorted) {
+      const n = cleanName(l.text);
+      if (n.length >= 3) return n;
+    }
+  }
+  for (const l of (data.text || '').split('\n')) {
+    const n = cleanName(l);
+    if (n.length >= 3) return n;
+  }
+  return '';
+}
+
+export function parseNumber(text) {
+  const t = (text || '').replace(/[Oo](?=\d)|(?<=\d)[Oo]/g, '0').replace(/[Il](?=\d{2})/g, '1');
+  const m = t.match(/(\d{1,3})\s*[\/|]\s*(\d{2,3})(?!\d)/);
+  if (m) return { number: String(parseInt(m[1], 10)), total: String(parseInt(m[2], 10)) };
+  const promo = t.match(/\b(SVP|SWSH|SM|XY|BW|DP|HGSS)\s?-?(\d{1,3})\b/i);
+  if (promo) return { number: String(parseInt(promo[2], 10)), total: '', promo: promo[1].toUpperCase() };
+  return { number: '', total: '' };
+}
+
+/**
+ * Lit une carte : nom (bandeau du haut), numéro et langue (bas de carte).
+ * @returns {Promise<{name, number, total, lang, text}>}
+ */
+export async function recognize(canvas, ocrLangs, onProgress) {
+  progressHandler = onProgress;
+  const worker = await getWorker(ocrLangs);
+  onProgress?.({ status: 'lecture du nom', progress: 0.1 });
+  const top = await worker.recognize(band(canvas, 0, 0.16));
+  onProgress?.({ status: 'lecture du numéro', progress: 0.5 });
+  const bottom = await worker.recognize(band(canvas, 0.74, 1));
+  let text = `${top.data.text}\n${bottom.data.text}`;
+  let num = parseNumber(bottom.data.text);
+  let name = pickName(top.data);
+
+  // Numéro trop petit (cartes full art…) : zoom sur les coins bas gauche puis droit.
+  for (const [x0, x1] of [[0, 0.6], [0.4, 1]]) {
+    if (num.number) break;
+    onProgress?.({ status: 'zoom sur le numéro', progress: 0.65 });
+    const zoom = await worker.recognize(band(canvas, 0.89, 1, 1600, x0, x1));
+    text += `
+${zoom.data.text}`;
+    num = parseNumber(zoom.data.text);
+  }
+
+  if (!num.number || !name) {
+    // Cadrage imparfait : on relit la carte entière.
+    onProgress?.({ status: 'lecture complète', progress: 0.75 });
+    const full = await worker.recognize(band(canvas, 0, 1, 1200));
+    text += `\n${full.data.text}`;
+    if (!num.number) num = parseNumber(full.data.text);
+    if (!name) name = pickName(full.data);
+  }
+  onProgress?.({ status: 'terminé', progress: 1 });
+  progressHandler = null;
+  return { name, ...num, lang: detectLanguage(text), text };
+}
