@@ -27,6 +27,28 @@ Ensuite sur le téléphone :
 - **Android / Chrome** : menu ⋮ → « Installer l'application ».
 - **iPhone / Safari** : Partager → « Sur l'écran d'accueil ».
 
+## Reconnaissance par IA (Claude Haiku 5.5)
+
+La lecture classique (OCR) se trompe souvent. Avec l'IA, la photo est envoyée à un petit relais
+Cloudflare Worker (dossier `worker/`) qui la fait lire par Claude Haiku 5.5 : environ 0,02 centime par scan.
+La clé API Anthropic reste dans le relais, jamais dans l'appli ; un code d'accès empêche les inconnus de l'utiliser.
+Sans relais configuré (ou s'il ne répond pas), l'appli revient automatiquement à l'OCR.
+
+Mise en place (une fois) :
+
+```powershell
+cd worker
+npm install
+npx wrangler login
+npx wrangler deploy
+npx wrangler secret put ANTHROPIC_API_KEY
+npx wrangler secret put APP_TOKEN
+```
+
+- `ANTHROPIC_API_KEY` : clé créée sur console.anthropic.com (compte avec crédit).
+- `APP_TOKEN` : un code d'accès de ton choix, à saisir ensuite dans l'appli (Réglages › Reconnaissance IA), avec l'adresse `https://pokecollec-ia.<ton-sous-domaine>.workers.dev` affichée par `wrangler deploy`.
+- Les sites autorisés à appeler le relais sont dans `worker/wrangler.toml` (`ALLOWED_ORIGINS`).
+
 ## Structure
 
 | Fichier | Rôle |

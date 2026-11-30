@@ -1,0 +1,16 @@
+{
+  "name": "pokecollec-ia",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "deploy": "wrangler deploy",
+    "check": "wrangler deploy --dry-run --outdir dist"
+  },
+  "dependencies": {
+    "@anthropic-ai/sdk": "1.15.0",
+    "zod": "4.6.7"
+  },
+  "devDependencies": {
+    "wrangler": "4.169.1"
+  }
+}

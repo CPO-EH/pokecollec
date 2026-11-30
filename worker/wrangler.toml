@@ -1,0 +1,12 @@
+name = "pokecollec-ia"
+main = "src/index.js"
+compatibility_date = "2026-11-01"
+compatibility_flags = ["nodejs_compat"]
+
+[vars]
+# Sites autorisés à appeler le relais (l'appli en ligne + le test local).
+ALLOWED_ORIGINS = "https://cpo-eh.github.io,http://localhost:8080"
+
+# Secrets (jamais dans ce fichier) :
+#   npx wrangler secret put ANTHROPIC_API_KEY
+#   npx wrangler secret put APP_TOKEN

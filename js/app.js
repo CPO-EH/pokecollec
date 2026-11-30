@@ -163,6 +163,8 @@ function flash() {
   cam?.classList.add('flash');
 }
 
+const aiEnabled = () => !!(settings.aiUrl && settings.aiToken);
+
 async function analyse(canvas) {
   const out = $('#scanResult');
   const forcedLang = $('#scanLang')?.value || '';
@@ -172,23 +174,34 @@ async function analyse(canvas) {
       <div class="grow">
         <h3>Analyse en cours…</h3>
         <div class="progress"><span style="width:5%"></span></div>
-        <p class="muted small status">Chargement du moteur de lecture…</p>
+        <p class="muted small status">${aiEnabled() ? 'Lecture par l\'IA…' : 'Chargement du moteur de lecture…'}</p>
       </div>
     </div>`;
   out.scrollIntoView({ behavior: 'smooth', block: 'start' });
   const bar = $('.progress span', out);
   const status = $('.status', out);
 
-  let r;
-  try {
-    r = await scanner.recognize(canvas, settings.ocrLangs, (m) => {
-      if (m.status) status.textContent = m.status.replace('recognizing text', 'lecture du texte').replace('loading', 'chargement');
-      if (typeof m.progress === 'number') bar.style.width = `${Math.max(5, m.progress * 100)}%`;
-    });
-  } catch (err) {
-    console.error(err);
-    r = { name: '', number: '', total: '', lang: null, text: '' };
-    toast(`Lecture impossible : ${err.message}`, 'warn');
+  let r = null;
+  if (aiEnabled()) {
+    bar.style.width = '40%';
+    try {
+      r = await scanner.recognizeAI(canvas, { url: settings.aiUrl, token: settings.aiToken });
+    } catch (err) {
+      console.warn('IA', err);
+      toast(`IA indisponible (${err.message}) — lecture classique`, 'warn');
+    }
+  }
+  if (!r) {
+    try {
+      r = await scanner.recognize(canvas, settings.ocrLangs, (m) => {
+        if (m.status) status.textContent = m.status.replace('recognizing text', 'lecture du texte').replace('loading', 'chargement');
+        if (typeof m.progress === 'number') bar.style.width = `${Math.max(5, m.progress * 100)}%`;
+      });
+    } catch (err) {
+      console.error(err);
+      r = { name: '', number: '', total: '', lang: null, text: '' };
+      toast(`Lecture impossible : ${err.message}`, 'warn');
+    }
   }
   const lang = forcedLang || r.lang || settings.cardLang;
   const langNote = r.lang
@@ -201,7 +214,7 @@ async function analyse(canvas) {
     <div class="card-panel scan-panel">
       <img class="shot" src="${canvas.toDataURL('image/jpeg', 0.8)}" alt="Capture">
       <form class="grow form" id="idForm">
-        <div>${langNote}</div>
+        <div>${r.source === 'ia' ? `<span class="badge ok">✨ Lu par l'IA${r.confidence === 'low' ? ' (incertain)' : ''}</span>` : '<span class="badge">Lecture classique (OCR)</span>'}${langNote}</div>
         <label>Nom<input class="input" name="name" value="${esc(r.name)}" placeholder="ex. Pikachu" autocomplete="off"></label>
         <div class="row">
           <label>N°<input class="input" name="number" value="${esc(r.number)}" inputmode="numeric" placeholder="25"></label>
@@ -215,8 +228,8 @@ async function analyse(canvas) {
     <div id="candidates"></div>`;
 
   const form = $('#idForm');
-  form.onsubmit = (e) => { e.preventDefault(); runIdentify(Object.fromEntries(new FormData(form))); };
-  if (r.name || r.number) runIdentify({ name: r.name, number: r.number, total: r.total, lang });
+  form.onsubmit = (e) => { e.preventDefault(); runIdentify({ ...Object.fromEntries(new FormData(form)), altName: r.altName }); };
+  if (r.name || r.number) runIdentify({ name: r.name, number: r.number, total: r.total, lang, altName: r.altName });
   else $('#candidates').innerHTML = `<p class="empty">Aucun texte exploitable. Corrigez le nom ou le numéro, ou reprenez la photo plus près.</p>`;
 }
 
@@ -224,7 +237,14 @@ async function runIdentify(q) {
   const box = $('#candidates');
   box.innerHTML = `<div class="loader">Recherche de la carte…</div>`;
   try {
-    const list = await api.identify(q);
+    let list = await api.identify(q);
+    // Rien dans la langue de la carte : on cherche via le nom anglais donné par l'IA,
+    // puis on récupère ces cartes dans la langue voulue (les identifiants sont communs).
+    if (!list.length && q.altName && q.lang !== 'en') {
+      const en = await api.identify({ ...q, lang: 'en', name: q.altName });
+      const local = await Promise.all(en.slice(0, 8).map((c) => api.getCard(q.lang, c.id).catch(() => null)));
+      list = local.filter(Boolean);
+    }
     if (!list.length) {
       box.innerHTML = `<p class="empty">Aucune carte trouvée pour « ${esc(q.name)} ${esc(q.number)}${q.total ? '/' + esc(q.total) : ''} ». Vérifiez les champs ou utilisez la Recherche.</p>`;
       return;
@@ -639,6 +659,19 @@ function renderSettings() {
         </fieldset>
       </div>
 
+      <h3>Reconnaissance IA (Claude)</h3>
+      <form class="card-panel form" id="aiForm">
+        <p class="muted small">L'IA lit la carte beaucoup plus fiablement que la lecture classique (≈ 0,02 centime par scan).
+          Sans code d'accès, l'appli utilise la lecture classique.</p>
+        <label>Adresse du relais<input class="input" name="aiUrl" value="${esc(settings.aiUrl)}" placeholder="https://pokecollec-ia.xxx.workers.dev" autocomplete="off" inputmode="url"></label>
+        <label>Code d'accès<input class="input" name="aiToken" type="password" value="${esc(settings.aiToken)}" autocomplete="off"></label>
+        <div class="row">
+          <button class="btn primary">Enregistrer</button>
+          <button type="button" class="btn ghost" id="aiTest">Tester</button>
+        </div>
+        <p class="small" id="aiStatus">${aiEnabled() ? '✓ IA activée' : 'IA désactivée'}</p>
+      </form>
+
       <h3>Sauvegarde</h3>
       <div class="card-panel">
         <p class="muted small">La collection est stockée uniquement sur cet appareil. Exportez-la régulièrement.</p>
@@ -670,6 +703,30 @@ function renderSettings() {
       db.saveSettings(settings);
     };
   });
+  const aiForm = $('#aiForm');
+  const aiValues = () => ({ url: aiForm.aiUrl.value.trim(), token: aiForm.aiToken.value.trim() });
+  aiForm.onsubmit = (e) => {
+    e.preventDefault();
+    const { url, token } = aiValues();
+    settings.aiUrl = url;
+    settings.aiToken = token;
+    db.saveSettings(settings);
+    $('#aiStatus').textContent = aiEnabled() ? '✓ IA activée' : 'IA désactivée';
+    toast('Enregistré ✓', 'ok');
+  };
+  $('#aiTest').onclick = async () => {
+    const v = aiValues();
+    const st = $('#aiStatus');
+    if (!v.url || !v.token) { st.textContent = 'Renseignez l\'adresse et le code.'; return; }
+    st.textContent = 'Test en cours…';
+    try {
+      await scanner.testAI(v);
+      st.textContent = '✓ Relais joignable et code accepté';
+    } catch (err) {
+      st.textContent = `✗ ${err.message}`;
+    }
+  };
+
   $('#exportBtn').onclick = async () => {
     const items = await db.getAll();
     download(`pokecollec-${new Date().toISOString().slice(0, 10)}.json`, JSON.stringify({ app: 'pokecollec', version: 1, items }, null, 2), 'application/json');

@@ -106,7 +106,10 @@ const sameNumber = (localId, n) => parseInt(localId, 10) === n || String(localId
  * Exemple : { lang: 'fr', name: 'Fouinar', number: '136', total: '189' }
  */
 export async function identify({ lang, name, number, total }) {
-  const n = number ? parseInt(number, 10) : null;
+  // Numéro classique (« 77 ») ou code promo (« SWSH050 », « SVP085 »).
+  const raw = String(number ?? '').trim();
+  const n = /^\d+$/.test(raw) ? parseInt(raw, 10) : null;
+  const numOk = (c) => (n != null ? sameNumber(c.localId, n) : String(c.localId).toLowerCase() === raw.toLowerCase());
   const t = total ? parseInt(total, 10) : null;
   const allSets = await getSets(lang);
   let sets = t ? allSets.filter((s) => s.cardCount?.official === t || s.cardCount?.total === t) : [];
@@ -125,10 +128,10 @@ export async function identify({ lang, name, number, total }) {
   }
   for (const q of [...new Set(tries)]) {
     let found = await searchCards(lang, q).catch(() => []);
-    if (n != null) found = found.filter((c) => sameNumber(c.localId, n));
+    if (raw) found = found.filter(numOk);
     if (setIds.size) {
       const inSet = found.filter((c) => setIds.has(setIdOf(c.id)));
-      if (inSet.length || n != null) found = inSet.length ? inSet : found;
+      if (inSet.length || raw) found = inSet.length ? inSet : found;
     }
     if (found.length) { results = found; break; }
   }
@@ -139,6 +142,11 @@ export async function identify({ lang, name, number, total }) {
     for (const d of details) {
       for (const c of d?.cards || []) if (sameNumber(c.localId, n)) results.push(c);
     }
+  }
+
+  // 3) Numéro introuvable (mal lu ?) : toutes les cartes portant ce nom, à choisir.
+  if (!results.length && raw && name && name.trim().length >= 3) {
+    results = await searchCards(lang, name.trim()).catch(() => []);
   }
 
   // Tri : nom le plus proche, puis extension la plus récente.

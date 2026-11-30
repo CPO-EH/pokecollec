@@ -150,6 +150,69 @@ function band(src, y0, y1, targetW = 1400, x0 = 0, x1 = 1) {
   return c;
 }
 
+// --- Reconnaissance par IA (Claude via le relais) -----------------------------
+
+/** Réduit l'image (côté le plus long ≤ max px) et la renvoie en JPEG base64, sans préfixe. */
+function toJpegBase64(src, max = 1000, quality = 0.85) {
+  const k = Math.min(1, max / Math.max(src.width, src.height));
+  const c = document.createElement('canvas');
+  c.width = Math.round(src.width * k);
+  c.height = Math.round(src.height * k);
+  c.getContext('2d').drawImage(src, 0, 0, c.width, c.height);
+  return c.toDataURL('image/jpeg', quality).split(',')[1];
+}
+
+/**
+ * Envoie la photo au relais, qui la fait lire par Claude.
+ * @returns {Promise<{name, number, total, lang, altName, setCode, confidence, source}>}
+ */
+export async function recognizeAI(canvas, { url, token }) {
+  const endpoint = `${url.replace(/\/+$/, '')}/identify`;
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), 30000);
+  let res;
+  try {
+    res = await fetch(endpoint, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-App-Token': token },
+      body: JSON.stringify({ image: toJpegBase64(canvas) }),
+      signal: ctrl.signal,
+    });
+  } catch (err) {
+    throw new Error(err.name === 'AbortError' ? 'Délai dépassé' : 'Relais IA injoignable');
+  } finally {
+    clearTimeout(timer);
+  }
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.message || `Relais IA : erreur ${res.status}`);
+  const c = data.card;
+  if (!c.is_pokemon_card) throw new Error('Ce n\'est pas une carte Pokémon, d\'après l\'IA');
+  const num = String(c.number || '').trim();
+  return {
+    name: c.name || '',
+    altName: c.english_name || '',
+    number: /^\d+$/.test(num) ? String(parseInt(num, 10)) : num,
+    total: /^\d+$/.test(c.total || '') ? String(parseInt(c.total, 10)) : '',
+    setCode: c.set_code || '',
+    lang: c.language === 'other' ? null : c.language,
+    confidence: c.confidence,
+    source: 'ia',
+    text: '',
+  };
+}
+
+/** Vérifie que le relais répond et que le code d'accès est bon (sans appeler Claude). */
+export async function testAI({ url, token }) {
+  const res = await fetch(`${url.replace(/\/+$/, '')}/identify`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'X-App-Token': token },
+    body: JSON.stringify({ image: '' }),
+  });
+  if (res.status === 401) throw new Error('Code d\'accès refusé');
+  if (res.status !== 400) throw new Error(`Réponse inattendue (${res.status})`);
+  return true;
+}
+
 // --- Tesseract -------------------------------------------------------------
 
 let workerPromise = null;
