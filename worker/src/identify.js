@@ -28,7 +28,33 @@ chinois traditionnel (ex. 寶石包, 弱點) = zh-tw ; les codes d'extension chi
 ex. CBB6C, CSV8C) et au code langue imprimé près du numéro s'il existe.
 Si un élément est illisible, laisse le champ vide et baisse la confiance plutôt que d'inventer.`;
 
-export async function readCard(env, image) {
+// Carte gradée (« slab ») : on lit l'étiquette de la société de gradation.
+const SlabSchema = z.object({
+  is_graded_slab: z.boolean().describe('true si l\'image montre une carte Pokémon dans un boîtier de gradation avec étiquette'),
+  company: z.enum(['PSA', 'PCA', 'CGC', 'BGS', 'SGC', 'CCC', 'TAG', 'ACE', 'AGS', 'Collect Aura', 'other']).describe('Société de gradation (BGS = Beckett)'),
+  grade: z.string().describe('Note principale telle qu\'imprimée, ex. "10", "9.5", "9", "8". Chaîne vide si illisible'),
+  grade_label: z.string().describe('Mention imprimée avec la note, ex. "GEM MT", "MINT", "PRISTINE", "BLACK LABEL", "NM-MT". Chaîne vide sinon'),
+  cert_number: z.string().describe('Numéro de certification / série imprimé sur l\'étiquette, chiffres uniquement si possible'),
+  subgrades: z.object({
+    centering: z.string(), corners: z.string(), edges: z.string(), surface: z.string(),
+  }).describe('Sous-notes (surtout BGS / CGC / TAG) ; chaînes vides si absentes'),
+  card_name: z.string().describe('Nom de la carte tel qu\'imprimé sur l\'étiquette ou la carte (langue de la carte)'),
+  english_name: z.string().describe('Nom anglais officiel de la carte si connu, sinon chaîne vide'),
+  set_name: z.string().describe('Nom ou code d\'extension imprimé sur l\'étiquette (ex. "151", "TEAM UP", "SV3.5"), chaîne vide sinon'),
+  number: z.string().describe('Numéro de la carte dans l\'extension (ex. "006" ou "#006"), sans le total ; chaîne vide si absent'),
+  total: z.string().describe('Total de l\'extension si visible sur la carte (après la barre), sinon chaîne vide'),
+  year: z.string().describe('Année imprimée sur l\'étiquette, sinon chaîne vide'),
+  language: z.enum(['fr', 'en', 'de', 'es', 'it', 'pt', 'ja', 'zh-cn', 'zh-tw', 'other']).describe('Langue de la carte (l\'étiquette mentionne souvent "JAPANESE", "FRENCH"…)'),
+  confidence: z.enum(['high', 'medium', 'low']),
+});
+
+const SLAB_SYSTEM = `Tu lis des photos de cartes Pokémon gradées (dans un boîtier scellé, « slab ») pour une appli de collection.
+Lis l'étiquette : société (PSA, PCA, CGC, Beckett/BGS, SGC, CCC, TAG, ACE, AGS, Collect Aura…), note, mention
+(GEM MT, PRISTINE, BLACK LABEL…), numéro de certification, sous-notes éventuelles, nom de la carte, extension, numéro et année.
+Pour la langue de la carte, regarde l'étiquette (JAPANESE, FRENCH, GERMAN…) et le texte de la carte.
+Recopie exactement ce qui est imprimé ; si un élément est illisible, laisse-le vide et baisse la confiance.`;
+
+async function askClaude(env, image, system, schema, prompt) {
   if (typeof image !== 'string' || !image.length || image.length > MAX_IMAGE_BASE64) {
     throw new HttpError(400, 'bad_request', 'Image absente ou trop grande');
   }
@@ -38,14 +64,14 @@ export async function readCard(env, image) {
     response = await client.messages.parse({
       model: MODEL,
       max_tokens: 4000,
-      system: SYSTEM,
-      output_config: { effort: 'low', format: zodOutputFormat(CardSchema) },
+      system,
+      output_config: { effort: 'low', format: zodOutputFormat(schema) },
       messages: [
         {
           role: 'user',
           content: [
             { type: 'image', source: { type: 'base64', media_type: 'image/jpeg', data: image } },
-            { type: 'text', text: 'Lis cette carte.' },
+            { type: 'text', text: prompt },
           ],
         },
       ],
@@ -59,5 +85,15 @@ export async function readCard(env, image) {
   }
   if (response.stop_reason === 'refusal') throw new HttpError(422, 'refusal', 'Lecture refusée par le modèle');
   if (!response.parsed_output) throw new HttpError(502, 'unparsed', `Réponse illisible (${response.stop_reason})`);
-  return { card: response.parsed_output, usage: response.usage };
+  return { result: response.parsed_output, usage: response.usage };
+}
+
+export async function readCard(env, image) {
+  const { result, usage } = await askClaude(env, image, SYSTEM, CardSchema, 'Lis cette carte.');
+  return { card: result, usage };
+}
+
+export async function readSlab(env, image) {
+  const { result, usage } = await askClaude(env, image, SLAB_SYSTEM, SlabSchema, 'Lis cette carte gradée et son étiquette.');
+  return { slab: result, usage };
 }

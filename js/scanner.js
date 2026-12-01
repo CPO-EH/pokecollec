@@ -165,6 +165,16 @@ function toJpegBase64(src, max = 1000, quality = 0.85) {
 }
 
 /**
+ * Carte gradée : l'IA lit l'étiquette du slab (société, note, certificat) et la carte.
+ * @returns {Promise<{slab: object, ai: {used, limit}}>}
+ */
+export async function recognizeSlab(canvas) {
+  const data = await api('/identify', { method: 'POST', body: { image: toJpegBase64(canvas, 1200), mode: 'slab' }, timeout: 30000 });
+  if (!data.slab?.is_graded_slab) throw new Error('Pas de slab de gradation détecté sur la photo');
+  return data;
+}
+
+/**
  * Envoie la photo au serveur (compte connecté), qui la fait lire par Claude.
  * @returns {Promise<{name, number, total, lang, altName, setCode, confidence, source, ai}>}
  */

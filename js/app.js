@@ -2,6 +2,7 @@ import * as api from './api.js';
 import * as db from './db.js';
 import * as scanner from './scanner.js';
 import * as account from './account.js';
+import * as grading from './grading.js';
 import { $, $$, esc, money, dateFr, toast, openSheet, closeSheet } from './ui.js';
 
 const view = $('#view');
@@ -61,6 +62,10 @@ function renderScan() {
         </label>
       </div>
       <p class="muted small center-text">Galerie · Scanner · Appareil photo du téléphone</p>
+      <div class="seg seg-scan">
+        <button type="button" data-mode="card" class="${scanMode === 'card' ? 'active' : ''}">Carte</button>
+        <button type="button" data-mode="slab" class="${scanMode === 'slab' ? 'active' : ''}">🏅 Carte gradée (slab)</button>
+      </div>
       <div class="row center muted small">
         Langue de la carte :
         <select class="input inline" id="scanLang">${langOptions('', true)}</select>
@@ -70,6 +75,13 @@ function renderScan() {
 
   const video = $('video', view);
   const msg = $('.cam-msg', view);
+  $$('.seg-scan button', view).forEach((b) => {
+    b.onclick = () => {
+      scanMode = b.dataset.mode;
+      $$('.seg-scan button', view).forEach((x) => x.classList.toggle('active', x === b));
+      if (scanMode === 'slab' && !aiEnabled()) toast('Connecte-toi pour que l\'IA lise l\'étiquette du slab.', 'warn');
+    };
+  });
   let torchOn = false;
 
   // Message superposé à la zone caméra ; un toucher (geste utilisateur) relance la caméra.
@@ -170,6 +182,9 @@ function flash() {
 
 const aiEnabled = () => account.isLoggedIn();
 
+let scanMode = 'card'; // 'card' ou 'slab' (carte gradée)
+let pendingGrading = null; // gradation lue sur le dernier scan de slab, proposée à l'ajout
+
 // Dernière photo analysée : sert de miniature si la carte est ajoutée manuellement.
 let lastScan = { thumb: null, setCode: '', at: 0 };
 /** Photo du dernier scan, si récent (sert d'image quand la base n'en a pas). */
@@ -200,7 +215,37 @@ async function analyse(canvas) {
   const status = $('.status', out);
 
   let r = null;
-  if (aiEnabled()) {
+  pendingGrading = null;
+  if (scanMode === 'slab') {
+    // Carte gradée : l'IA lit l'étiquette (société, note, certificat) et la carte.
+    pendingGrading = { slabFront: thumbnail(canvas, 360), at: Date.now() };
+    if (aiEnabled()) {
+      bar.style.width = '40%';
+      status.textContent = 'Lecture de l\'étiquette par l\'IA…';
+      try {
+        const d = await scanner.recognizeSlab(canvas);
+        const sl = d.slab;
+        Object.assign(pendingGrading, grading.fromSlab(sl));
+        const num = String(sl.number || '').replace(/^#/, '').trim();
+        r = {
+          name: sl.card_name || sl.english_name || '',
+          altName: sl.english_name || '',
+          number: /^\d+$/.test(num) ? String(parseInt(num, 10)) : num,
+          total: /^\d+$/.test(sl.total || '') ? String(parseInt(sl.total, 10)) : '',
+          setCode: '',
+          lang: sl.language === 'other' ? null : sl.language,
+          confidence: sl.confidence,
+          source: 'ia',
+          ai: d.ai,
+          text: '',
+        };
+      } catch (err) {
+        console.warn('Slab', err);
+        toast(`Étiquette illisible (${err.message}) — lecture de la carte`, 'warn');
+      }
+    }
+  }
+  if (!r && aiEnabled()) {
     bar.style.width = '40%';
     try {
       r = await scanner.recognizeAI(canvas);
@@ -233,6 +278,7 @@ async function analyse(canvas) {
     <div class="card-panel scan-panel">
       <img class="shot" src="${canvas.toDataURL('image/jpeg', 0.8)}" alt="Capture">
       <form class="grow form" id="idForm">
+        ${pendingGrading ? `<div><span class="badge ok">🏅 ${pendingGrading.company ? esc(grading.gradeLabel(pendingGrading, { withMention: true })) : 'Carte gradée'}${pendingGrading.cert ? ` · cert. ${esc(pendingGrading.cert)}` : ''}</span></div>` : ''}
         <div>${r.source === 'ia' ? `<span class="badge ok">✨ Lu par l'IA${r.confidence === 'low' ? ' (incertain)' : ''}${r.ai?.limit ? ` · ${r.ai.used}/${r.ai.limit} aujourd'hui` : ''}</span>` : `<span class="badge">Lecture classique (OCR)${aiEnabled() ? '' : ' · connectez-vous pour l\'IA'}</span>`}${langNote}</div>
         <label>Nom<input class="input" name="name" value="${esc(r.name)}" placeholder="ex. Pikachu" autocomplete="off"></label>
         <div class="row">
@@ -468,11 +514,13 @@ async function showCard(lang, id) {
         <label>Prix d'achat (€)<input class="input" name="buyPrice" type="number" min="0" step="0.01" inputmode="decimal" placeholder="optionnel"></label>
       </div>
       <p class="muted small" id="variantPrice"></p>
+      <div class="grade-box">${grading.formHtml(recentGrading())}</div>
       <button class="btn primary">Ajouter (${api.LANGS[lang].flag} ${api.LANGS[lang].label})</button>
     </form>`;
 
   $('#openSet', body)?.addEventListener('click', () => showSet(lang, card.set.id));
   const form = $('#addForm', body);
+  grading.bindForm(form);
   const updVariantPrice = () => {
     const p = api.priceOf(card, form.variant.value);
     $('#variantPrice', body).textContent = p ? `Cote retenue : ${money(p.value, p.currency)} (${p.source})` : 'Pas de cote disponible pour cette carte.';
@@ -484,7 +532,9 @@ async function showCard(lang, id) {
     e.preventDefault();
     const f = Object.fromEntries(new FormData(form));
     const all = await db.getAll();
-    const same = all.find((x) => x.cardId === card.id && x.lang === lang && x.variant === f.variant && x.condition === f.condition);
+    const g = grading.readForm(form, recentGrading() ? { slabFront: pendingGrading.slabFront } : null);
+    // Une carte gradée est unique (son propre certificat) : jamais fusionnée avec un autre exemplaire.
+    const same = g ? null : all.find((x) => x.cardId === card.id && x.lang === lang && x.variant === f.variant && x.condition === f.condition && !x.grading);
     const qty = Math.max(1, parseInt(f.qty, 10) || 1);
     const buy = f.buyPrice === '' ? null : parseFloat(f.buyPrice);
     if (same) {
@@ -496,7 +546,8 @@ async function showCard(lang, id) {
       same.updatedAt = new Date().toISOString();
       await account.saveEntry(same);
     } else {
-      await account.saveEntry(entryFromCard(card, lang, { variant: f.variant, condition: f.condition, qty, buyPrice: buy }));
+      await account.saveEntry(entryFromCard(card, lang, { variant: f.variant, condition: f.condition, qty: g ? 1 : qty, buyPrice: buy, grading: g }));
+      if (g) pendingGrading = null;
     }
     toast(same ? `${card.name} : ${same.qty} exemplaires ✓` : `${card.name} ajouté à la collection ✓`, 'ok');
     closeSheet();
@@ -524,6 +575,22 @@ async function showCard(lang, id) {
 }
 
 /** Numéro affiché : « 13 07/07 » pour un Gem Pack, sinon « 25/165 ». */
+function slabBoxHtml(e) {
+  const g = e.grading;
+  const link = grading.certLink(g);
+  const photos = ['slabFront', 'slabBack'].filter((k) => g[k]);
+  return `<div class="slab-box">
+    ${photos.length ? `<div class="slab-photos">${photos.map((k) => `<img src="${g[k]}" alt="Slab ${k === 'slabFront' ? 'recto' : 'verso'}">`).join('')}</div>` : ''}
+    <div class="links">
+      ${link ? `<a class="btn small ${link.direct ? 'primary' : 'ghost'}" target="_blank" rel="noopener" href="${link.url}">✔ Vérifier le certificat${link.direct ? '' : ' (saisir le n°)'} ↗</a>` : ''}
+      <label class="btn small ghost">📷 Slab recto<input type="file" accept="image/*" hidden data-slab="slabFront"></label>
+      <label class="btn small ghost">📷 Slab verso<input type="file" accept="image/*" hidden data-slab="slabBack"></label>
+    </div>
+    ${g.cert ? `<p class="muted small">Certificat n° ${esc(g.cert)}${g.date ? ` · gradée le ${dateFr(g.date)}` : ''}${g.cost != null ? ` · coût ${money(g.cost)}` : ''}</p>` : ''}
+    ${g.sub && Object.values(g.sub).some(Boolean) ? `<p class="muted small">${Object.entries(grading.SUBGRADES).filter(([k]) => g.sub[k]).map(([k, l]) => `${l} ${esc(g.sub[k])}`).join(' · ')}</p>` : ''}
+  </div>`;
+}
+
 function numLabel(e) {
   if (e.gem) return `${e.gem.group} ${String(e.gem.pos).padStart(2, '0')}/07`;
   return `${e.localId ?? ''}${e.total ? '/' + e.total : ''}`;
@@ -581,7 +648,18 @@ function pricesHtml(card, lang) {
   return html;
 }
 
-function entryFromCard(card, lang, { variant, condition, qty, buyPrice }) {
+/** Gradation du dernier scan de slab, si récent (15 min). */
+function recentGrading() {
+  return pendingGrading && Date.now() - pendingGrading.at < 15 * 60000 ? pendingGrading : null;
+}
+
+/** Cote d'un exemplaire : estimation gradée si saisie, sinon cote de la carte. */
+function entryPrice(card, variant, g) {
+  if (g?.value != null) return { value: g.value, currency: 'EUR', source: `Estimation ${grading.gradeLabel(g)}`, updated: new Date().toISOString() };
+  return api.priceOf(card, variant);
+}
+
+function entryFromCard(card, lang, { variant, condition, qty, buyPrice, grading: g = null }) {
   const now = new Date().toISOString();
   return {
     uid: db.uid(),
@@ -596,7 +674,8 @@ function entryFromCard(card, lang, { variant, condition, qty, buyPrice }) {
     ownPhoto: !card.image && !!recentScanThumb(),
     rarity: card.rarity ?? '',
     variant, condition, qty, buyPrice,
-    price: api.priceOf(card, variant),
+    grading: g ? (({ at, ...rest }) => rest)(g) : null,
+    price: entryPrice(card, variant, g),
     addedAt: now,
     updatedAt: now,
   };
@@ -666,6 +745,7 @@ const TYPES = {
   promo: { label: 'Promo', test: isPromo },
   secret: { label: 'Secrète', test: isSecret },
   custom: { label: 'Manuelle', test: (e) => !!e.custom },
+  graded: { label: '🏅 Gradées', test: (e) => !!e.grading },
 };
 
 const valueEur = (e) => (e.price?.value || 0) * (e.price?.currency === 'USD' ? 0.92 : 1) * e.qty;
@@ -677,10 +757,21 @@ function tileHtml(e) {
       <img loading="lazy" src="${api.img(e.image)}" alt="">
       ${e.qty > 1 ? `<span class="qty">×${e.qty}</span>` : ''}
       <span class="flag">${api.LANGS[e.lang]?.flag ?? e.lang}</span>
+      ${e.grading ? `<span class="grade-badge">${esc(grading.gradeLabel(e.grading))}</span>` : ''}
       <b>${esc(e.name)}</b>
       <small>${esc(e.setName)} · ${esc(numLabel(e))}${tags.length ? ' · ' + tags.join(', ') : ''}</small>
       <span class="price">${e.price ? money(e.price.value, e.price.currency) : '—'}</span>
     </button>`;
+}
+
+function gradedStats(items) {
+  const g = items.filter((e) => e.grading);
+  if (!g.length) return '';
+  const grades = g.map((e) => parseFloat(e.grading.grade)).filter((x) => !Number.isNaN(x));
+  const avg = grades.length ? (grades.reduce((a, b) => a + b, 0) / grades.length).toFixed(1).replace('.', ',') : '—';
+  const value = g.reduce((n, e) => n + valueEur(e), 0);
+  const companies = [...new Set(g.map((e) => grading.COMPANIES[e.grading.company]?.label ?? e.grading.company))].join(', ');
+  return `<p class="graded-line">🏅 <b>${g.length}</b> carte(s) gradée(s) · note moyenne <b>${avg}</b> · ${money(value)} · ${esc(companies)}</p>`;
 }
 
 async function renderCollection() {
@@ -699,11 +790,12 @@ async function renderCollection() {
         <div><small>Cartes</small><strong>${sum(items, (e) => e.qty)}</strong><small>${new Set(items.map((e) => e.cardId)).size} différentes</small></div>
         <div><small>Investi</small><strong>${money(spent, 'EUR')}</strong></div>
       </div>
+      ${gradedStats(items)}
       <input class="input" id="colQ" placeholder="Rechercher un nom, une série, un numéro…" value="${esc(colState.q)}">
       <div class="toolbar3">
         <label>Langue<select class="input" id="colLang"><option value="">Toutes</option>${langsOwned.map((k) => `<option value="${k}" ${k === colState.lang ? 'selected' : ''}>${api.LANGS[k]?.flag ?? ''} ${api.LANGS[k]?.label ?? k}</option>`).join('')}</select></label>
         <label>Regrouper<select class="input" id="colGroup">
-          ${[['none', 'Non'], ['set', 'Par série'], ['lang', 'Par langue']].map(([k, l]) => `<option value="${k}" ${k === colState.group ? 'selected' : ''}>${l}</option>`).join('')}
+          ${[['none', 'Non'], ['set', 'Par série'], ['lang', 'Par langue'], ['grade', 'Par gradation']].map(([k, l]) => `<option value="${k}" ${k === colState.group ? 'selected' : ''}>${l}</option>`).join('')}
         </select></label>
         <label>Trier<select class="input" id="colSort">
           ${[['added', 'Récents'], ['value', 'Valeur'], ['name', 'Nom'], ['set', 'Numéro']].map(([k, l]) => `<option value="${k}" ${k === colState.sort ? 'selected' : ''}>${l}</option>`).join('')}
@@ -747,12 +839,19 @@ async function renderCollection() {
       // Groupes : par série (dans une langue donnée) ou par langue.
       const groups = new Map();
       for (const e of list) {
-        const key = colState.group === 'lang' ? e.lang : `${e.lang}|${e.setId || 'manuel:' + e.setName}`;
+        const key = colState.group === 'lang' ? e.lang
+          : colState.group === 'grade' ? (e.grading ? `${e.grading.company}|${e.grading.grade}` : '~raw')
+          : `${e.lang}|${e.setId || 'manuel:' + e.setName}`;
         if (!groups.has(key)) groups.set(key, []);
         groups.get(key).push(e);
       }
       const ordered = [...groups.entries()].sort((a, b) => {
         if (colState.group === 'lang') return b[1].length - a[1].length;
+        if (colState.group === 'grade') {
+          const ga = a[1][0].grading, gb = b[1][0].grading;
+          if (!ga || !gb) return ga ? -1 : gb ? 1 : 0;
+          return ga.company.localeCompare(gb.company) || (parseFloat(gb.grade) || 0) - (parseFloat(ga.grade) || 0);
+        }
         return (a[1][0].setName || '').localeCompare(b[1][0].setName || '', 'fr') || a[0].localeCompare(b[0]);
       });
       grid.innerHTML = ordered.map(([, cards]) => {
@@ -760,7 +859,9 @@ async function renderCollection() {
         const flag = api.LANGS[first.lang]?.flag ?? '';
         const title = colState.group === 'lang'
           ? `${flag} ${api.LANGS[first.lang]?.label ?? first.lang}`
-          : `${flag} ${esc(first.setName || 'Sans série')}`;
+          : colState.group === 'grade'
+            ? (first.grading ? `🏅 ${esc(grading.gradeLabel(first.grading))}` : 'Non gradées')
+            : `${flag} ${esc(first.setName || 'Sans série')}`;
         const canOpen = colState.group === 'set' && first.setId && !first.custom;
         const distinct = new Set(cards.map((c) => c.cardId)).size;
         return `<section class="group">
@@ -882,7 +983,7 @@ async function refreshPrices(items) {
       try {
         const card = await api.getCard(e.lang, e.cardId);
         if (card) {
-          e.price = api.priceOf(card, e.variant);
+          if (e.grading?.value == null) e.price = api.priceOf(card, e.variant);
           e.image ??= card.image;
           e.updatedAt = new Date().toISOString();
           await account.saveEntry(e);
@@ -912,6 +1013,7 @@ async function showEntry(uid) {
       </div>
       <div class="detail-info">
         <h2>${esc(e.name)}</h2>
+        ${e.grading ? `<p><span class="grade-badge big">🏅 ${esc(grading.gradeLabel(e.grading, { withMention: true }))}</span></p>` : ''}
         <p class="muted">${esc(e.setName)} · n° ${esc(numLabel(e))}${e.gem ? ' · ' + esc(e.rarity) : ''}</p>
         <p class="tags"><span class="badge">${api.LANGS[e.lang]?.flag ?? ''} ${api.LANGS[e.lang]?.label ?? e.lang}</span>${e.rarity ? `<span class="badge">${esc(e.rarity)}</span>` : ''}</p>
         <div class="price-main big"><small>Cote unitaire${e.price ? ' · ' + e.price.source : ''}</small><strong>${e.price ? money(e.price.value, e.price.currency) : '—'}</strong>
@@ -922,6 +1024,7 @@ async function showEntry(uid) {
         ${e.custom || e.lang.startsWith('zh') ? chinaLinks(e) : ''}
       </div>
     </div>
+    ${e.grading ? slabBoxHtml(e) : ''}
     <form class="form" id="editForm">
       <div class="row">
         <label>Variante<select class="input" name="variant">${Object.entries(api.VARIANTS).map(([k, v]) => `<option value="${k}" ${k === e.variant ? 'selected' : ''}>${v}</option>`).join('')}</select></label>
@@ -933,6 +1036,10 @@ async function showEntry(uid) {
         ${e.custom ? `<label>Valeur estimée (€)<input class="input" name="value" type="number" min="0" step="0.01" value="${e.price?.value ?? ''}" inputmode="decimal"></label>` : ''}
       </div>
       ${e.custom ? `<label>Nom anglais (pour la recherche de prix)<input class="input" name="altName" value="${esc(e.altName || '')}" autocomplete="off"></label>` : ''}
+      <div class="grade-box">
+        ${grading.formHtml(e.grading, { full: true })}
+        <label class="btn small ghost slab-ai">✨ Lire l'étiquette du slab avec l'IA<input type="file" accept="image/*" hidden id="slabAiInput"></label>
+      </div>
       <div class="row">
         <button class="btn primary">Enregistrer</button>
         ${e.custom ? '' : '<button type="button" class="btn ghost" id="openCard">Fiche & cote</button>'}
@@ -941,6 +1048,48 @@ async function showEntry(uid) {
     </form>`);
 
   const form = $('#editForm', body);
+  grading.bindForm(form);
+  let slabFromAi = null;
+
+  // Lecture de l'étiquette par l'IA : remplit les champs de gradation.
+  $('#slabAiInput', body).onchange = async (ev) => {
+    const file = ev.target.files[0];
+    if (!file) return;
+    if (!aiEnabled()) { toast('Connecte-toi pour utiliser l\'IA.', 'warn'); return; }
+    const label = ev.target.closest('label');
+    label.classList.add('busy');
+    try {
+      const canvas = await scanner.fileToCanvas(file);
+      const d = await scanner.recognizeSlab(canvas);
+      const g = grading.fromSlab(d.slab);
+      slabFromAi = thumbnail(canvas, 360);
+      form.graded.checked = true;
+      $('.grade-fields', form).hidden = false;
+      form.gCompany.value = g.company;
+      form.gGrade.value = g.grade;
+      form.gLabel.value = g.label;
+      form.gCert.value = g.cert;
+      for (const [k, v] of Object.entries(g.sub)) if (form[`gSub_${k}`]) form[`gSub_${k}`].value = v;
+      toast(`Étiquette lue : ${grading.gradeLabel(g, { withMention: true })} — vérifie puis Enregistrer`, 'ok');
+    } catch (err) {
+      toast(err.message, 'warn');
+    }
+    label.classList.remove('busy');
+    ev.target.value = '';
+  };
+
+  // Photos du slab (recto / verso), enregistrées tout de suite.
+  $$('[data-slab]', body).forEach((input) => {
+    input.onchange = async (ev) => {
+      const file = ev.target.files[0];
+      if (!file || !e.grading) return;
+      e.grading[input.dataset.slab] = thumbnail(await scanner.fileToCanvas(file), 360);
+      await account.saveEntry(e);
+      toast('Photo du slab enregistrée ✓', 'ok');
+      showEntry(uid);
+    };
+  });
+
   form.onsubmit = async (ev) => {
     ev.preventDefault();
     const f = Object.fromEntries(new FormData(form));
@@ -952,9 +1101,16 @@ async function showEntry(uid) {
       e.altName = (f.altName || '').trim();
       e.price = f.value === '' ? null : { value: parseFloat(f.value), currency: 'EUR', source: 'Estimation perso', updated: e.updatedAt };
     }
-    if (variantChanged && !e.custom) {
-      const card = await api.getCard(e.lang, e.cardId).catch(() => null);
-      if (card) e.price = api.priceOf(card, e.variant);
+    const wasEstimate = e.grading?.value != null;
+    e.grading = grading.readForm(form, e.grading);
+    if (slabFromAi) e.grading = e.grading ? { ...e.grading, slabFront: e.grading.slabFront || slabFromAi } : null;
+    if (!e.custom) {
+      if (e.grading?.value != null) {
+        e.price = entryPrice(null, e.variant, e.grading);
+      } else if (variantChanged || wasEstimate) {
+        const card = await api.getCard(e.lang, e.cardId).catch(() => null);
+        if (card) e.price = api.priceOf(card, e.variant);
+      }
     }
     await account.saveEntry(e);
     toast('Enregistré ✓', 'ok');
@@ -1352,7 +1508,7 @@ async function renderSerieView(lang, setId) {
   const ownedHtml = (cardId) => {
     const entries = owned.get(cardId);
     if (!entries?.length) return '<span class="muted small">Pas dans ta collection</span>';
-    return entries.map((e) => `<button class="chip ok" data-uid="${e.uid}" title="Modifier">✎ ${api.VARIANTS[e.variant] ?? e.variant} · ${esc(e.condition)} ×${e.qty}</button>`).join('');
+    return entries.map((e) => `<button class="chip ok" data-uid="${e.uid}" title="Modifier">✎ ${e.grading ? `🏅 ${esc(grading.gradeLabel(e.grading))} · ` : ''}${api.VARIANTS[e.variant] ?? e.variant}${e.grading ? '' : ` · ${esc(e.condition)}`} ×${e.qty}</button>`).join('');
   };
 
   const imageFor = (c) => {

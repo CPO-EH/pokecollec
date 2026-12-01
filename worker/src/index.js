@@ -2,11 +2,11 @@
 //   comptes, synchronisation des collections, lecture des cartes par IA avec quota quotidien.
 import * as auth from './auth.js';
 import { HttpError } from './auth.js';
-import { readCard } from './identify.js';
+import { readCard, readSlab } from './identify.js';
 import * as admin from './admin.js';
 
 const MAX_OPS = 500; // opérations de synchronisation par requête
-const MAX_ENTRY = 150_000; // taille max d'une carte (JSON, photo miniature incluse pour les cartes manuelles)
+const MAX_ENTRY = 300_000; // taille max d'une carte (JSON, photos miniatures incluses : carte, slab recto/verso)
 const nowIso = () => new Date().toISOString();
 const today = () => nowIso().slice(0, 10);
 
@@ -91,8 +91,8 @@ const routes = {
     if (quota.limit != null && quota.used >= quota.limit) {
       throw new HttpError(429, 'quota', `Quota IA du jour atteint (${quota.limit} scans). Lecture classique en attendant demain.`);
     }
-    const { image } = await readJson(req);
-    const result = await readCard(env, image);
+    const { image, mode } = await readJson(req);
+    const result = mode === 'slab' ? await readSlab(env, image) : await readCard(env, image);
     await env.DB.prepare(
       `INSERT INTO ai_usage (user_id, day, count) VALUES (?, ?, 1)
        ON CONFLICT (user_id, day) DO UPDATE SET count = count + 1`
