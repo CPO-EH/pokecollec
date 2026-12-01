@@ -44,6 +44,16 @@ export async function getSets(lang) {
   return sets.filter((s) => !isPocket(s));
 }
 export const getSet = (lang, id) => get(`/${lang}/sets/${encodeURIComponent(id)}`);
+
+/** Séries (époques) avec leurs extensions, de la plus récente à la plus ancienne. */
+export async function getSeriesWithSets(lang) {
+  const list = ((await get(`/${lang}/series`)) || []).filter((s) => s.id !== 'tcgp');
+  const details = await Promise.all(list.map((s) => get(`/${lang}/series/${encodeURIComponent(s.id)}`).catch(() => null)));
+  return details
+    .filter((d) => d?.sets?.length)
+    .map((d) => ({ ...d, sets: d.sets.filter((s) => !isPocket(s)) }))
+    .sort((a, b) => (b.releaseDate || '').localeCompare(a.releaseDate || ''));
+}
 export const getCard = (lang, id) => get(`/${lang}/cards/${encodeURIComponent(id)}`);
 
 export async function searchCards(lang, name, limit = 0) {

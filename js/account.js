@@ -122,6 +122,7 @@ export async function saveEntry(entry) {
   entry.updatedAt = new Date().toISOString();
   await db.put(entry);
   queuePut(entry);
+  emit('changed');
 }
 
 export async function saveMany(entries) {
@@ -129,11 +130,13 @@ export async function saveMany(entries) {
   entries.forEach((e) => { e.updatedAt ??= now; });
   await db.putMany(entries);
   entries.forEach(queuePut);
+  emit('changed');
 }
 
 export async function removeEntry(uid) {
   await db.remove(uid);
   queue({ op: 'del', uid, updatedAt: new Date().toISOString() });
+  emit('changed');
 }
 
 export async function removeAll() {
@@ -141,6 +144,7 @@ export async function removeAll() {
   await db.clear();
   const now = new Date().toISOString();
   all.forEach((e) => queue({ op: 'del', uid: e.uid, updatedAt: now }));
+  emit('changed');
 }
 
 // --- Synchronisation ---------------------------------------------------------------
@@ -197,7 +201,7 @@ async function doSync() {
     emit('syncstate', 'error');
     throw err;
   }
-  if (changed) emit('synced', changed);
+  if (changed) { emit('synced', changed); emit('changed'); }
   return changed;
 }
 

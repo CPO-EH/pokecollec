@@ -17,18 +17,21 @@ const langOptions = (selected, withAuto = false) =>
 
 // --- Routeur -----------------------------------------------------------------
 
-const routes = { scan: renderScan, search: renderSearch, collection: renderCollection, settings: renderSettings, admin: renderAdmin };
+const routes = { scan: renderScan, search: renderSearch, collection: renderCollection, settings: renderSettings, admin: renderAdmin, series: renderSeries, serie: renderSerieView };
 
 function route() {
-  const name = (location.hash.match(/^#\/(\w+)/) || [])[1] || 'scan';
+  // #/serie/fr/sv03.5 → name = 'serie', params = ['fr', 'sv03.5']
+  const parts = location.hash.replace(/^#\/?/, '').split('/').filter(Boolean).map(decodeURIComponent);
+  const name = parts[0] || 'scan';
+  const params = parts.slice(1);
   leaveView?.();
   leaveView = null;
   closeSheet();
-  const tab = name === 'admin' ? 'settings' : name;
+  const tab = { admin: 'settings', serie: 'series' }[name] || name;
   $$('.tabbar a').forEach((a) => a.classList.toggle('active', a.dataset.tab === tab));
   view.scrollTop = 0;
   window.scrollTo(0, 0);
-  (routes[name] || renderScan)();
+  (routes[name] || renderScan)(...params);
 }
 window.addEventListener('hashchange', route);
 
@@ -942,7 +945,7 @@ async function showEntry(uid) {
     ev.preventDefault();
     const f = Object.fromEntries(new FormData(form));
     const qty = parseInt(f.qty, 10) || 0;
-    if (qty <= 0) { await account.removeEntry(uid); toast('Carte retirée'); closeSheet(); renderCollection(); return; }
+    if (qty <= 0) { await account.removeEntry(uid); toast('Carte retirée'); closeSheet(); if (currentRoute() === 'collection') renderCollection(); return; }
     const variantChanged = f.variant !== e.variant;
     Object.assign(e, { variant: f.variant, condition: f.condition, qty, buyPrice: f.buyPrice === '' ? null : parseFloat(f.buyPrice), updatedAt: new Date().toISOString() });
     if (e.custom) {
@@ -956,7 +959,7 @@ async function showEntry(uid) {
     await account.saveEntry(e);
     toast('Enregistré ✓', 'ok');
     closeSheet();
-    renderCollection();
+    if (currentRoute() === 'collection') renderCollection();
   };
   if (!e.custom) $('#openCard', body).onclick = () => showCard(e.lang, e.cardId);
 
@@ -985,7 +988,7 @@ async function showEntry(uid) {
     await account.removeEntry(uid);
     toast('Carte retirée');
     closeSheet();
-    renderCollection();
+    if (currentRoute() === 'collection') renderCollection();
   };
 }
 
@@ -1204,6 +1207,249 @@ async function renderAccountBox() {
     }
   };
 
+}
+
+// --- Séries : liste de toutes les extensions ------------------------------------------------
+
+let seriesState = { lang: null, q: '', started: false };
+
+/** Cartes possédées par extension : Map(setId → Map(cardId → entrées)). */
+function ownedBySet(items, lang) {
+  const map = new Map();
+  for (const e of items) {
+    if (e.lang !== lang || e.custom || !e.setId) continue;
+    if (!map.has(e.setId)) map.set(e.setId, new Map());
+    const cards = map.get(e.setId);
+    if (!cards.has(e.cardId)) cards.set(e.cardId, []);
+    cards.get(e.cardId).push(e);
+  }
+  return map;
+}
+
+async function renderSeries() {
+  const lang = seriesState.lang || settings.cardLang;
+  view.innerHTML = `
+    <section class="page">
+      <h1>Séries</h1>
+      <div class="toolbar-series">
+        <select class="input" id="serLang">${langOptions(lang)}</select>
+        <input class="input" id="serQ" placeholder="Rechercher une série…" value="${esc(seriesState.q)}">
+      </div>
+      <div class="chips">
+        <button class="chip ${seriesState.started ? '' : 'active'}" data-started="">Toutes</button>
+        <button class="chip ${seriesState.started ? 'active' : ''}" data-started="1">Commencées</button>
+      </div>
+      <div id="seriesList"><div class="loader">Chargement des séries…</div></div>
+    </section>`;
+
+  $('#serLang').onchange = (e) => { seriesState.lang = e.target.value; renderSeries(); };
+
+  let series;
+  let owned;
+  try {
+    const [s, items] = await Promise.all([api.getSeriesWithSets(lang), db.getAll()]);
+    series = s;
+    owned = ownedBySet(items, lang);
+  } catch (err) {
+    $('#seriesList').innerHTML = `<p class="empty">Erreur réseau : ${esc(err.message)}</p>`;
+    return;
+  }
+
+  const draw = () => {
+    const q = api.normalize(seriesState.q);
+    const html = series.map((serie) => {
+      const sets = [...serie.sets].reverse().filter((s) =>
+        (!q || api.normalize(`${s.name} ${s.id} ${serie.name}`).includes(q)) &&
+        (!seriesState.started || owned.has(s.id)));
+      if (!sets.length) return '';
+      return `<section class="group">
+        <header class="group-head"><div><b>${esc(serie.name)}</b><small>${sets.length} extension(s)</small></div></header>
+        <div class="set-grid">${sets.map((s) => {
+          const total = s.cardCount?.official || s.cardCount?.total || 0;
+          const have = owned.get(s.id)?.size || 0;
+          const pct = total ? Math.min(100, Math.round((have / total) * 100)) : 0;
+          const pic = s.logo ? `${s.logo}.webp` : s.symbol ? `${s.symbol}.webp` : '';
+          return `<button class="set-tile ${have ? 'started' : ''}" data-set="${esc(s.id)}">
+            <div class="set-logo">${pic ? `<img loading="lazy" src="${pic}" alt="" onerror="this.replaceWith(Object.assign(document.createElement('span'),{textContent:'${esc(s.id)}'}))">` : `<span>${esc(s.id)}</span>`}</div>
+            <b>${esc(s.name)}</b>
+            <small>${total} cartes${have ? ` · ${have} possédée(s)` : ''}</small>
+            ${have ? `<div class="progress"><span style="width:${pct}%"></span></div>` : ''}
+          </button>`;
+        }).join('')}</div>
+      </section>`;
+    }).join('');
+    $('#seriesList').innerHTML = html || '<p class="empty">Aucune série ne correspond.</p>';
+    $$('.set-tile', view).forEach((b) => { b.onclick = () => { location.hash = `#/serie/${lang}/${encodeURIComponent(b.dataset.set)}`; }; });
+  };
+  draw();
+
+  $('#serQ').oninput = (e) => { seriesState.q = e.target.value; draw(); };
+  $$('[data-started]', view).forEach((c) => {
+    c.onclick = () => {
+      seriesState.started = !!c.dataset.started;
+      $$('[data-started]', view).forEach((x) => x.classList.toggle('active', x === c));
+      draw();
+    };
+  });
+}
+
+// --- Visionneuse verticale plein écran d'une série ---------------------------------------
+
+let reelFilter = 'all';
+
+async function renderSerieView(lang, setId) {
+  if (!lang || !setId) { location.hash = '#/series'; return; }
+  document.body.classList.add('reel-mode');
+  // Hauteur réelle de la barre du haut (encoche iPhone incluse) pour que chaque carte remplisse l'écran.
+  document.documentElement.style.setProperty('--topbar-real', `${$('.topbar').offsetHeight}px`);
+  view.innerHTML = '<div class="loader">Chargement de la série…</div>';
+
+  let set;
+  try {
+    set = await api.getSet(lang, setId);
+  } catch (err) {
+    view.innerHTML = `<section class="page"><a class="back" href="#/series">‹ Séries</a><p class="empty">Erreur : ${esc(err.message)}</p></section>`;
+    return;
+  }
+  if (!set) {
+    view.innerHTML = `<section class="page"><a class="back" href="#/series">‹ Séries</a><p class="empty">Série introuvable.</p></section>`;
+    return;
+  }
+
+  const official = set.cardCount?.official || 0;
+  const cards = set.cards || [];
+  const secret = (c) => /^\d+$/.test(c.localId) && official > 0 && parseInt(c.localId, 10) > official;
+  let owned = ownedBySet(await db.getAll(), lang).get(setId) || new Map();
+  const details = new Map(); // cardId → fiche complète (chargée à l'affichage)
+
+  const FILTERS = {
+    all: ['Toutes', () => true],
+    owned: ['Possédées', (c) => owned.has(c.id)],
+    missing: ['Manquantes', (c) => !owned.has(c.id)],
+    secret: ['Secrètes', secret],
+  };
+
+  view.innerHTML = `
+    <div class="reel-head">
+      <div class="reel-top">
+        <a class="back" href="#/series">‹ Séries</a>
+        <div class="reel-title"><b>${esc(set.name)}</b><small id="reelCount"></small></div>
+      </div>
+      <div class="chips" id="reelFilters">
+        ${Object.entries(FILTERS).map(([k, [l]]) => `<button class="chip ${k === reelFilter ? 'active' : ''}" data-f="${k}">${l}</button>`).join('')}
+      </div>
+    </div>
+    <div class="reel" id="reel"></div>`;
+  const reel = $('#reel');
+
+  const ownedHtml = (cardId) => {
+    const entries = owned.get(cardId);
+    if (!entries?.length) return '<span class="muted small">Pas dans ta collection</span>';
+    return entries.map((e) => `<button class="chip ok" data-uid="${e.uid}" title="Modifier">✎ ${api.VARIANTS[e.variant] ?? e.variant} · ${esc(e.condition)} ×${e.qty}</button>`).join('');
+  };
+
+  const imageFor = (c) => {
+    if (c.image) return api.img(c.image, 'high');
+    const photo = owned.get(c.id)?.find((e) => e.image)?.image; // ta photo, si la base n'a pas d'image
+    return photo ? api.img(photo) : null;
+  };
+
+  const slideHtml = (c, i, n) => {
+    const src = imageFor(c);
+    return `<section class="slide" data-id="${esc(c.id)}">
+      <div class="slide-img">${src
+        ? `<img loading="lazy" src="${src}" alt="${esc(c.name)}">`
+        : `<div class="no-img"><b>${esc(c.name)}</b><span>Pas d'image dans la base</span></div>`}</div>
+      <div class="slide-info">
+        <div class="slide-title">
+          <b>${esc(c.name)}</b>
+          <span class="muted small">n° ${esc(c.localId)}${official ? '/' + official : ''}${secret(c) ? ' · Secrète' : ''} · ${i + 1}/${n}</span>
+        </div>
+        <div class="slide-meta muted small" data-meta>…</div>
+        <div class="slide-owned" data-owned>${ownedHtml(c.id)}</div>
+        <div class="slide-actions">
+          <button class="btn primary small" data-add>+ Ajouter</button>
+          <button class="btn ghost small" data-fiche>Fiche & cote</button>
+        </div>
+      </div>
+    </section>`;
+  };
+
+  // Détails (rareté, variantes, cote) chargés quand la carte arrive à l'écran.
+  const fillMeta = async (slide) => {
+    const id = slide.dataset.id;
+    if (slide.dataset.loaded) return;
+    slide.dataset.loaded = '1';
+    let card = details.get(id);
+    if (!card) {
+      card = await api.getCard(lang, id).catch(() => null);
+      if (card) details.set(id, card);
+    }
+    const meta = $('[data-meta]', slide);
+    if (!card) { meta.textContent = ''; return; }
+    const p = api.priceOf(card, 'normal');
+    const pr = card.variants?.reverse ? api.priceOf(card, 'reverse') : null;
+    meta.innerHTML = [
+      card.rarity && card.rarity !== 'None' ? esc(card.rarity) : '',
+      api.availableVariants(card).map((v) => api.VARIANTS[v]).join(', '),
+      p ? `<b class="price-inline">${money(p.value, p.currency)}</b>` : 'pas de cote',
+      pr && pr.value !== p?.value ? `reverse ${money(pr.value, pr.currency)}` : '',
+    ].filter(Boolean).join(' · ');
+  };
+
+  const observer = new IntersectionObserver((entries) => {
+    for (const en of entries) {
+      if (!en.isIntersecting) continue;
+      fillMeta(en.target);
+      // Précharge la carte suivante pour un défilement fluide.
+      const next = en.target.nextElementSibling;
+      if (next) fillMeta(next);
+    }
+  }, { root: reel, threshold: 0.5 });
+
+  const build = () => {
+    const list = cards.filter(FILTERS[reelFilter][1]);
+    observer.disconnect();
+    reel.scrollTop = 0;
+    reel.innerHTML = list.length
+      ? list.map((c, i) => slideHtml(c, i, list.length)).join('')
+      : `<div class="slide empty-slide"><p class="empty">${cards.length ? 'Aucune carte pour ce filtre.' : 'La base ne liste pas encore les cartes de cette série.'}</p></div>`;
+    $$('.slide[data-id]', reel).forEach((s) => observer.observe(s));
+    const have = cards.filter((c) => owned.has(c.id)).length;
+    $('#reelCount').textContent = `${have}/${cards.length} possédée(s)${official ? ` · ${official} officielles` : ''}`;
+  };
+  build();
+
+  $$('#reelFilters .chip').forEach((c) => {
+    c.onclick = () => {
+      reelFilter = c.dataset.f;
+      $$('#reelFilters .chip').forEach((x) => x.classList.toggle('active', x === c));
+      build();
+    };
+  });
+
+  reel.addEventListener('click', (ev) => {
+    const slide = ev.target.closest('.slide[data-id]');
+    if (!slide) return;
+    const chip = ev.target.closest('[data-uid]');
+    if (chip) return showEntry(chip.dataset.uid); // modifier un exemplaire possédé
+    if (ev.target.closest('[data-add], [data-fiche]')) return showCard(lang, slide.dataset.id);
+  });
+
+  // Collection modifiée (ajout, édition, synchro) : mise à jour des exemplaires affichés.
+  const onChanged = async () => {
+    owned = ownedBySet(await db.getAll(), lang).get(setId) || new Map();
+    $$('.slide[data-id]', reel).forEach((s) => { $('[data-owned]', s).innerHTML = ownedHtml(s.dataset.id); });
+    const have = cards.filter((c) => owned.has(c.id)).length;
+    $('#reelCount').textContent = `${have}/${cards.length} possédée(s)${official ? ` · ${official} officielles` : ''}`;
+  };
+  account.events.addEventListener('changed', onChanged);
+
+  leaveView = () => {
+    observer.disconnect();
+    account.events.removeEventListener('changed', onChanged);
+    document.body.classList.remove('reel-mode');
+  };
 }
 
 // --- Administration des comptes -----------------------------------------------------------
@@ -1477,7 +1723,7 @@ if ('serviceWorker' in navigator && location.protocol !== 'file:') {
 
 // --- Synchronisation ---------------------------------------------------------------------
 
-const currentRoute = () => (location.hash.match(/^#\/(\w+)/) || [])[1] || 'scan';
+function currentRoute() { return (location.hash.match(/^#\/(\w+)/) || [])[1] || 'scan'; }
 account.events.addEventListener('synced', () => {
   // Cartes modifiées depuis un autre appareil : on rafraîchit la collection si elle est affichée.
   if (currentRoute() === 'collection' && $('#sheet').hidden) renderCollection();
