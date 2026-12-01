@@ -1,5 +1,5 @@
 // Service worker : app shell hors-ligne + cache des images et réponses API.
-const VERSION = 'v30';
+const VERSION = 'v31';
 const SHELL = `shell-${VERSION}`;
 const RUNTIME = `runtime-${VERSION}`;
 const SHELL_FILES = [
@@ -44,9 +44,12 @@ self.addEventListener('fetch', (e) => {
 async function cacheFirst(req) {
   const cache = await caches.open(RUNTIME);
   const hit = await cache.match(req);
-  if (hit) return hit;
-  const res = await fetch(req);
-  if (res.ok || res.type === 'opaque') cache.put(req, res.clone());
+  // Une réponse « opaque » peut être une erreur (image pas encore en ligne) : on ne s'y fie pas.
+  if (hit && hit.type !== 'opaque') return hit;
+  // Requête CORS (les deux sites l'acceptent) : on connaît le statut et on ne garde que les réussites.
+  const res = await fetch(req.url, { mode: 'cors', credentials: 'omit' }).catch(() => fetch(req));
+  if (res.ok && res.type !== 'opaque') cache.put(req, res.clone());
+  else if (hit) return hit;
   return res;
 }
 

@@ -1,1 +1,3 @@
 .claude/
+.wrangler/
+worker/.wrangler/

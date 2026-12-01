@@ -24,13 +24,27 @@ export const VARIANTS = {
 /** Vide le cache mémoire (pour forcer la mise à jour des cotes). */
 export const clearCache = () => memo.clear();
 
+const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+
+/** Requête TCGdex, réessayée en cas de coupure réseau ou de serveur saturé (fréquent en 4G sur iPhone). */
+async function fetchJson(url) {
+  for (let attempt = 0; ; attempt++) {
+    try {
+      const r = await fetch(url);
+      if (r.status === 404) return null;
+      if ((r.status === 429 || r.status >= 500) && attempt < 2) { await wait(600 * (attempt + 1)); continue; }
+      if (!r.ok) throw new Error(`TCGdex HTTP ${r.status}`);
+      return await r.json();
+    } catch (err) {
+      if (attempt >= 2 || /^TCGdex HTTP/.test(err.message)) throw new Error(`Connexion à la base de cartes impossible (${err.message}). Réessaie dans un instant.`);
+      await wait(600 * (attempt + 1));
+    }
+  }
+}
+
 async function get(path) {
   if (memo.has(path)) return memo.get(path);
-  const p = fetch(BASE + path).then((r) => {
-    if (r.status === 404) return null;
-    if (!r.ok) throw new Error(`TCGdex HTTP ${r.status}`);
-    return r.json();
-  });
+  const p = fetchJson(BASE + path);
   memo.set(path, p);
   p.catch(() => memo.delete(path));
   return p;
@@ -194,8 +208,9 @@ export async function identify({ lang, name, number, total, setCode }) {
       const details = await Promise.all(sets.slice(0, 15).map((s) => getSet(lang, s.id).catch(() => null)));
       for (const d of details) for (const c of d?.cards || []) if (sameNumber(c.localId, n)) candidates.push(c);
     }
-    // 3) Sinon : toutes les cartes portant ce nom, à choisir.
-    if (!candidates.length) candidates.push(...named);
+    // 3) Toutes les cartes portant ce nom, à choisir : seules si rien d'autre, sinon en plus quand
+    //    aucun candidat ne ressemble au nom lu (le n°/total est alors probablement mal lu).
+    if (!candidates.length || (name && named.length && !candidates.some((c) => similarity(c.name, name) >= 0.6))) candidates.push(...named);
     const seen = new Set();
     results = candidates.filter((c) => !seen.has(c.id) && seen.add(c.id));
   }
