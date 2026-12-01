@@ -200,7 +200,7 @@ export function openGuidedCamera({ sides, onCapture }) {
           lastShot = s || null;
           rearm = false;
           okSince = 0; history = [];
-          msgEl.textContent = `${LABEL[done]} ✓ — retourne la carte pour le ${LABEL[side()].toLowerCase()}`;
+          msgEl.textContent = `${LABEL[done]} ✓ Retourne la carte pour le ${LABEL[side()].toLowerCase()}`;
         } else { close(); return; }
       } finally { busy = false; }
     }

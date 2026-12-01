@@ -153,7 +153,7 @@ function renderScan() {
   $('.shutter', view).onclick = () => {
     if (!video.videoWidth || video.paused) {
       tapToStart();
-      return toast('Caméra non active — touchez la zone caméra ou utilisez l\'appareil photo.', 'warn');
+      return toast('Caméra non active : touchez la zone caméra ou utilisez l\'appareil photo.', 'warn');
     }
     // Slab : on garde toute l'image (le boîtier et son étiquette dépassent le cadre d'une carte).
     const canvas = scanMode === 'slab' ? scanner.captureFull(video) : scanner.captureFrame(video, $('.frame', view));
@@ -247,7 +247,7 @@ async function analyse(canvas) {
         };
       } catch (err) {
         console.warn('Slab', err);
-        toast(`Étiquette illisible (${err.message}) — lecture de la carte`, 'warn');
+        toast(`Étiquette illisible (${err.message}), lecture de la carte`, 'warn');
       }
     }
     const qr = await qrPromise;
@@ -261,7 +261,7 @@ async function analyse(canvas) {
       console.warn('IA', err);
       // Quota atteint : on le dit clairement et on propose les offres (bandeau sous le résultat).
       if (err.status === 429) { aiLimitNotice = err.data?.offers ? err.message : ''; toast(err.message, 'warn'); }
-      else toast(`IA indisponible (${err.message}) — lecture classique`, 'warn');
+      else toast(`IA indisponible (${err.message}), lecture classique`, 'warn');
     }
   }
   if (!r) {
@@ -282,7 +282,7 @@ async function analyse(canvas) {
     ? (forcedLang && forcedLang !== r.lang
       ? `<span class="badge warn">Attention : le texte semble ${api.LANGS[r.lang].label}, pas ${api.LANGS[forcedLang].label}</span>`
       : `<span class="badge ok">Langue détectée : ${api.LANGS[r.lang].flag} ${api.LANGS[r.lang].label}</span>`)
-    : `<span class="badge">Langue non détectée — ${api.LANGS[lang].label} par défaut</span>`;
+    : `<span class="badge">Langue non détectée : ${api.LANGS[lang].label} par défaut</span>`;
 
   out.innerHTML = `
     <div class="card-panel scan-panel">
@@ -356,7 +356,7 @@ async function runIdentify(q) {
       showCard(q.lang, list[0].id);
       return;
     }
-    box.innerHTML = `<p class="muted small">${list.length} cartes possibles — touchez la bonne :</p>${await cardGrid(list, q.lang)}${manualButton()}`;
+    box.innerHTML = `<p class="muted small">${list.length} cartes possibles, touchez la bonne :</p>${await cardGrid(list, q.lang)}${manualButton()}`;
     bindGrid(box, q.lang);
     bindManual(box, q);
   } catch (err) {
@@ -806,7 +806,7 @@ function tileHtml(e) {
       ${e.grading ? `<span class="grade-badge">${esc(grading.gradeLabel(e.grading))}</span>` : ''}
       <b>${esc(e.name)}</b>
       <small>${esc(e.setName)} · ${esc(numLabel(e))}${tags.length ? ' · ' + tags.join(', ') : ''}</small>
-      <span class="price">${e.price ? money(e.price.value, e.price.currency) : '—'}</span>
+      <span class="price">${e.price ? money(e.price.value, e.price.currency) : '-'}</span>
     </button>`;
 }
 
@@ -814,7 +814,7 @@ function gradedStats(items) {
   const g = items.filter((e) => e.grading);
   if (!g.length) return '';
   const grades = g.map((e) => parseFloat(e.grading.grade)).filter((x) => !Number.isNaN(x));
-  const avg = grades.length ? (grades.reduce((a, b) => a + b, 0) / grades.length).toFixed(1).replace('.', ',') : '—';
+  const avg = grades.length ? (grades.reduce((a, b) => a + b, 0) / grades.length).toFixed(1).replace('.', ',') : '-';
   const value = g.reduce((n, e) => n + valueEur(e), 0);
   const companies = [...new Set(g.map((e) => grading.COMPANIES[e.grading.company]?.label ?? e.grading.company))].join(', ');
   const cmp = g.map((e) => pregrade.evalVsActual(e)).filter(Boolean);
@@ -1065,7 +1065,7 @@ async function showEntry(uid) {
         ${e.grading ? `<p><span class="grade-badge big">🏅 ${esc(grading.gradeLabel(e.grading, { withMention: true }))}</span></p>` : ''}
         <p class="muted">${esc(e.setName)} · n° ${esc(numLabel(e))}${e.gem ? ' · ' + esc(e.rarity) : ''}</p>
         <p class="tags"><span class="badge">${api.LANGS[e.lang]?.flag ?? ''} ${api.LANGS[e.lang]?.label ?? e.lang}</span>${e.rarity ? `<span class="badge">${esc(e.rarity)}</span>` : ''}</p>
-        <div class="price-main big"><small>Cote unitaire${e.price ? ' · ' + e.price.source : ''}</small><strong>${e.price ? money(e.price.value, e.price.currency) : '—'}</strong>
+        <div class="price-main big"><small>Cote unitaire${e.price ? ' · ' + e.price.source : ''}</small><strong>${e.price ? money(e.price.value, e.price.currency) : '-'}</strong>
           ${e.qty > 1 && e.price ? `<small>Total ×${e.qty} : ${money(e.price.value * e.qty, e.price.currency)}</small>` : ''}
           ${gain != null ? `<small class="${gain >= 0 ? 'pos' : 'neg'}">${gain >= 0 ? '+' : ''}${money(gain)} vs achat</small>` : ''}
         </div>
@@ -1124,7 +1124,7 @@ async function showEntry(uid) {
       form.gLabel.value = g.label;
       form.gCert.value = g.cert;
       for (const [k, v] of Object.entries(g.sub)) if (form[`gSub_${k}`]) form[`gSub_${k}`].value = v;
-      toast(`Étiquette lue : ${grading.gradeLabel(g, { withMention: true })} — vérifie puis Enregistrer`, 'ok');
+      toast(`Étiquette lue : ${grading.gradeLabel(g, { withMention: true })}. Vérifie puis Enregistrer`, 'ok');
     } catch (err) {
       toast(err.message, 'warn');
     }
@@ -1263,7 +1263,7 @@ function renderSettings() {
       </div>
 
       <p class="muted small credits">Données et images : <a href="https://tcgdex.dev" target="_blank" rel="noopener">TCGdex</a>. Cotes Cardmarket / TCGplayer fournies par TCGdex, à titre indicatif.
-      Lecture de texte : Tesseract.js. Pokémon et les noms associés sont des marques de Nintendo, The Pokémon Company et Creatures — application non officielle.</p>
+      Lecture de texte : Tesseract.js. Pokémon et les noms associés sont des marques de Nintendo, The Pokémon Company et Creatures. Application non officielle.</p>
     </section>`;
 
   $('#setLang').onchange = (e) => { settings.cardLang = e.target.value; db.saveSettings(settings); toast('Enregistré ✓', 'ok'); };
@@ -2043,14 +2043,14 @@ function servicesHtml(sv) {
   return `<h3>Clés et services</h3>
     <form class="card-panel form" id="admServices" autocomplete="off">
       ${sv.canStore ? '' : '<p class="small neg">SETTINGS_KEY manque dans pokecollec.env : les clés ne peuvent pas être enregistrées ici.</p>'}
-      <p><b>IA — Anthropic</b> ${keyState(sv.anthropic)}</p>
+      <p><b>IA (Anthropic)</b> ${keyState(sv.anthropic)}</p>
       <label>Nouvelle clé API<input class="input" name="anthropicKey" type="password" placeholder="sk-ant-… (laisser vide pour ne pas changer)" autocomplete="new-password" ${dis}></label>
       <div class="row">
         <button type="button" class="btn small ghost" data-test="anthropic">Tester la clé</button>
         ${sv.anthropic.source === 'admin' ? '<button type="button" class="btn small ghost" data-clear="anthropicKey">Effacer</button>' : ''}
       </div>
 
-      <p><b>Emails — Mailjet</b> ${sv.mailReady ? '<span class="badge ok">prêt</span>' : '<span class="badge warn">non configuré</span>'}</p>
+      <p><b>Emails (Mailjet)</b> ${sv.mailReady ? '<span class="badge ok">prêt</span>' : '<span class="badge warn">non configuré</span>'}</p>
       <p class="small">Clé API ${keyState(sv.mailjetKey)}<br>Clé secrète ${keyState(sv.mailjetSecret)}
         ${sv.smtpFromEnv && !sv.mailjetKey.set ? '<br><span class="muted">Envoi actuel : SMTP_URL de pokecollec.env</span>' : ''}</p>
       <label>Clé API Mailjet<input class="input" name="mailjetKey" type="password" placeholder="laisser vide pour ne pas changer" autocomplete="new-password" ${dis}></label>
@@ -2277,7 +2277,7 @@ async function showAdminCards(username) {
           <span class="flag">${api.LANGS[c.lang]?.flag ?? c.lang}</span>
           <b>${esc(c.name)}</b>
           <small>${esc(c.setName)} · ${esc(c.localId ?? '')}${c.total ? '/' + c.total : ''}${c.variant !== 'normal' ? ' · ' + (api.VARIANTS[c.variant] ?? '') : ''}</small>
-          <span class="price">${c.price ? money(c.price.value, c.price.currency) : '—'}</span>
+          <span class="price">${c.price ? money(c.price.value, c.price.currency) : '-'}</span>
         </div>`).join('')}</div>` : '<p class="empty">Collection vide.</p>'}`;
     $('#admBack', body).onclick = () => showAdminUser(username);
   } catch (err) {
@@ -2328,7 +2328,7 @@ account.events.addEventListener('synced', () => {
   if (currentRoute() === 'collection' && $('#sheet').hidden) renderCollection();
 });
 account.events.addEventListener('expired', () => {
-  toast('Session expirée — reconnecte-toi dans Réglages.', 'warn');
+  toast('Session expirée : reconnecte-toi dans Réglages.', 'warn');
   if (currentRoute() === 'settings') renderSettings();
 });
 account.sync().catch(() => {});

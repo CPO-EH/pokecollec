@@ -8,7 +8,7 @@ export function esc(s) {
 
 const fmtCache = {};
 export function money(value, currency = 'EUR') {
-  if (value == null || Number.isNaN(value)) return '—';
+  if (value == null || Number.isNaN(value)) return '-';
   fmtCache[currency] ??= new Intl.NumberFormat('fr-FR', { style: 'currency', currency });
   return fmtCache[currency].format(value);
 }

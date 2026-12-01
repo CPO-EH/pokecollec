@@ -91,7 +91,8 @@ Ne compte pas comme défaut ce qui vient de la photo (reflet, flou, bruit JPEG, 
 mais baisse la confiance et donne un conseil de prise de vue. N'invente pas de défaut invisible ; si un critère ne peut pas
 être jugé (verso absent, photo floue), donne une note prudente et baisse la confiance.
 Repères : 10 = aucun défaut visible même en zoom ; 9 = un défaut minuscule ; 8 = léger blanchiment sur quelques coins
-ou une petite rayure ; 7 = défauts visibles à l'œil nu ; 6 et moins = usure nette, pli, bosse.`;
+ou une petite rayure ; 7 = défauts visibles à l'œil nu ; 6 et moins = usure nette, pli, bosse.
+Rédige en français simple, sans jamais utiliser le tiret cadratin (—) : utilise une virgule, deux-points ou un point.`;
 
 async function askClaude(env, image, system, schema, prompt, { effort = 'low' } = {}) {
   const images = Array.isArray(image) ? image : [image];

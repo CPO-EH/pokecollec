@@ -664,7 +664,7 @@ export async function render(view, uid, { aiEnabled }) {
       drawSide(); drawCent(); drawAi(); drawGrades();
     };
     if (!s) {
-      box.innerHTML = `${inputs}${st.cent[st.side] ? `<p class="muted small">Mesure enregistrée ${pct(st.cent[st.side].lr)} · ${pct(st.cent[st.side].tb)} — reprends la photo pour la refaire.</p>` : ''}`;
+      box.innerHTML = `${inputs}${st.cent[st.side] ? `<p class="muted small">Mesure enregistrée ${pct(st.cent[st.side].lr)} · ${pct(st.cent[st.side].tb)}. Reprends la photo pour la refaire.</p>` : ''}`;
     } else if (s.mode === 'crop') {
       box.innerHTML = `<div class="pg-editor"></div>${inputs}`;
       mountQuadEditor($('.pg-editor', box), s, () => { applyQuad(s); applied(); },
@@ -719,7 +719,7 @@ export async function render(view, uid, { aiEnabled }) {
         if (quad) {
           applyQuad(side);
           st.cent[sideKey] = measure(side.box);
-          if (!quiet) toast(sideKey === 'front' && !ready('back') ? 'Recto redressé et mesuré ✓ — passe au verso.' : 'Photo redressée et mesurée ✓', 'ok');
+          if (!quiet) toast(sideKey === 'front' && !ready('back') ? 'Recto redressé et mesuré ✓ Passe au verso.' : 'Photo redressée et mesurée ✓', 'ok');
         } else {
           st.cent[sideKey] = null;
           toast(`${SIDE_LABEL[sideKey]} : carte mal repérée, place les 4 coins à la main.`, 'warn');
@@ -755,7 +755,7 @@ export async function render(view, uid, { aiEnabled }) {
     const box = $('#pgAi', view);
     const canRun = !!ready('front');
     const a = st.ai;
-    const sub = (label, score, notes) => `<div class="pg-sub"><small>${label}</small><strong>${a ? fmtGrade(score) : '—'}</strong>${notes ? `<p class="small muted">${esc(notes)}</p>` : ''}</div>`;
+    const sub = (label, score, notes) => `<div class="pg-sub"><small>${label}</small><strong>${a ? fmtGrade(score) : '-'}</strong>${notes ? `<p class="small muted">${esc(notes)}</p>` : ''}</div>`;
     const thumbOf = (k) => (ready(k) ? markedThumb(ready(k), (a.defects || []).filter((d) => d.side === k))
       : saved?.[k === 'front' ? 'photoFront' : 'photoBack']);
     const thumbs = a ? ['front', 'back'].map((k) => [k, thumbOf(k)]).filter(([, src]) => src)
@@ -766,7 +766,7 @@ export async function render(view, uid, { aiEnabled }) {
         <div class="pg-subs">${sub('Coins', a.corners, a.corners_notes)}${sub('Bords', a.edges, a.edges_notes)}${sub('Surface', a.surface, a.surface_notes)}</div>
         <p class="small">${esc(a.summary || '')} <span class="badge ${a.confidence === 'high' ? 'ok' : a.confidence === 'low' ? 'warn' : ''}">confiance ${{ high: 'élevée', medium: 'moyenne', low: 'faible' }[a.confidence] || '?'}</span></p>
         ${a.photo_advice ? `<p class="small gem-hint">📸 ${esc(a.photo_advice)}</p>` : ''}
-        ${a.defects?.length ? `<ul class="pg-defects">${a.defects.map((d) => `<li><i style="background:${SEV_COLOR[d.severity]}"></i>${KIND[d.kind] || 'Défaut'} <span class="muted">(défaut ${SEV[d.severity] || '?'})</span> · ${SIDE_LABEL[d.side].toLowerCase()}, ${LOC[d.location] || ''}${d.description ? ` — <span class="muted">${esc(d.description)}</span>` : ''}</li>`).join('')}</ul>` : '<p class="small muted">Aucun défaut repéré sur les photos.</p>'}
+        ${a.defects?.length ? `<ul class="pg-defects">${a.defects.map((d) => `<li><i style="background:${SEV_COLOR[d.severity]}"></i>${KIND[d.kind] || 'Défaut'} <span class="muted">(défaut ${SEV[d.severity] || '?'})</span> · ${SIDE_LABEL[d.side].toLowerCase()}, ${LOC[d.location] || ''}${d.description ? ` : <span class="muted">${esc(d.description)}</span>` : ''}</li>`).join('')}</ul>` : '<p class="small muted">Aucun défaut repéré sur les photos.</p>'}
         ${thumbs || mos ? `<div class="pg-figs">${thumbs}${mos}</div>` : ''}` : `<p class="muted small">L'IA examine le recto, le verso et un zoom sur chaque coin. Le verso est important : c'est là que le blanchiment se voit.</p>`}
       <button type="button" class="btn ${a ? 'ghost' : 'primary'} wide" id="pgRunAi" ${canRun ? '' : 'disabled'}>✨ ${a ? 'Relancer l\'analyse' : 'Analyser avec l\'IA'}${canRun ? '' : ' (photo du recto d\'abord)'}</button>`;
     $('#pgRunAi', box).onclick = runAi;
@@ -786,10 +786,13 @@ export async function render(view, uid, { aiEnabled }) {
       });
       const p = d.pregrade;
       if (!p.is_card_photo) throw new Error('L\'IA ne voit pas de carte hors boîtier sur la photo.');
+      // Pas de tiret cadratin dans les textes de l'IA.
+      const t = (s) => String(s ?? '').replace(/\s*[—–]\s*/g, ', ').trim();
       st.ai = {
-        corners: p.corners, corners_notes: p.corners_notes, edges: p.edges, edges_notes: p.edges_notes,
-        surface: p.surface, surface_notes: p.surface_notes, defects: (p.defects || []).slice(0, 10),
-        summary: p.summary, confidence: p.confidence, photo_quality: p.photo_quality, photo_advice: p.photo_advice,
+        corners: p.corners, corners_notes: t(p.corners_notes), edges: p.edges, edges_notes: t(p.edges_notes),
+        surface: p.surface, surface_notes: t(p.surface_notes),
+        defects: (p.defects || []).slice(0, 10).map((d) => ({ ...d, description: t(d.description) })),
+        summary: t(p.summary), confidence: p.confidence, photo_quality: p.photo_quality, photo_advice: t(p.photo_advice),
         withBack: !!ready('back'),
       };
       if (d.ai?.limit) toast(`Analyse faite · IA ${d.ai.used}/${d.ai.limit} aujourd'hui`, 'ok');

@@ -36,7 +36,7 @@ export const outbox = [];
 const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 
 function layout(title, intro, button, url, outro) {
-  const text = `${title}\n\n${intro}\n\n${button} : ${url}\n\n${outro}\n\n— PokeCollec`;
+  const text = `${title}\n\n${intro}\n\n${button} : ${url}\n\n${outro}\n\nPokeCollec`;
   const html = `<!doctype html><html><body style="font-family:system-ui,sans-serif;background:#f4f5f7;padding:24px;color:#14161c">
 <div style="max-width:480px;margin:auto;background:#fff;border-radius:12px;padding:24px">
 <h2 style="margin-top:0">${esc(title)}</h2><p>${esc(intro)}</p>
