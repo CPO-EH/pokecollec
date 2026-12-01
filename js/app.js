@@ -484,6 +484,8 @@ async function showCard(lang, id) {
     const qty = Math.max(1, parseInt(f.qty, 10) || 1);
     const buy = f.buyPrice === '' ? null : parseFloat(f.buyPrice);
     if (same) {
+      // Déjà en collection : on demande avant d'augmenter la quantité (évite les doubles scans).
+      if (!confirm(`Tu as déjà cette carte (${api.VARIANTS[f.variant]}, ×${same.qty}).\nAjouter ${qty} exemplaire(s) de plus ?`)) return;
       same.qty += qty;
       if (buy != null) same.buyPrice = buy;
       same.price = api.priceOf(card, f.variant);
@@ -492,7 +494,7 @@ async function showCard(lang, id) {
     } else {
       await account.saveEntry(entryFromCard(card, lang, { variant: f.variant, condition: f.condition, qty, buyPrice: buy }));
     }
-    toast(`${card.name} ajouté à la collection ✓`, 'ok');
+    toast(same ? `${card.name} : ${same.qty} exemplaires ✓` : `${card.name} ajouté à la collection ✓`, 'ok');
     closeSheet();
   };
 
