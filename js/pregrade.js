@@ -12,8 +12,8 @@ import { $, $$, esc, money, toast, dateFr } from './ui.js';
 // Approximations des grilles publiées par chaque société : indicatives, à vérifier sur leur site.
 export const CENTERING = {
   PSA: { label: 'PSA', half: false, grid: [[10, 55, 75], [9, 60, 90], [8, 65, 90], [7, 70, 90], [6, 80, 90], [5, 85, 90], [4, 85, 90], [3, 90, 90], [2, 90, 90], [1, 100, 100]] },
-  PCA: { label: 'PCA', half: true, grid: [[10, 55, 75], [9.5, 57.5, 80], [9, 60, 90], [8.5, 62.5, 90], [8, 65, 90], [7, 70, 90], [6, 80, 90], [5, 85, 90], [1, 100, 100]] },
-  CGC: { label: 'CGC', half: true, grid: [[10, 55, 75], [9.5, 60, 80], [9, 62.5, 90], [8.5, 65, 90], [8, 70, 90], [7, 75, 90], [6, 80, 90], [5, 85, 90], [1, 100, 100]] },
+  PCA: { label: 'PCA', half: true, grid: [[10, 55, 75], [9.5, 57.5, 80], [9, 60, 90], [8.5, 62.5, 90], [8, 65, 90], [7, 70, 90], [6, 80, 90], [5, 85, 90], [3, 90, 90], [1, 100, 100]] },
+  CGC: { label: 'CGC', half: true, grid: [[10, 55, 75], [9.5, 60, 80], [9, 62.5, 90], [8.5, 65, 90], [8, 70, 90], [7, 75, 90], [6, 80, 90], [5, 85, 90], [3, 90, 90], [1, 100, 100]] },
   BGS: { label: 'BGS', half: true, grid: [[10, 50, 60], [9.5, 55, 70], [9, 60, 80], [8.5, 65, 90], [8, 70, 95], [7, 75, 95], [6, 80, 100], [5, 85, 100], [1, 100, 100]] },
 };
 const COMPANY_KEYS = Object.keys(CENTERING);
@@ -31,8 +31,11 @@ export const worstOf = (r) => (r ? Math.max(r.lr, 100 - r.lr, r.tb, 100 - r.tb) 
 const pct = (x) => `${Math.round(x)}/${100 - Math.round(x)}`;
 
 /** Note maximale permise par le centrage pour une société. */
+// Au-delà de 90/10, c'est presque toujours une ligne mal placée (ou croisée) : on ignore cette face.
+export const centOk = (r) => !!r && !r.bad && worstOf(r) < 90;
+
 export function centeringCap(company, front, back) {
-  const fw = worstOf(front), bw = worstOf(back);
+  const fw = centOk(front) ? worstOf(front) : null, bw = centOk(back) ? worstOf(back) : null;
   if (fw == null) return null;
   for (const [g, f, b] of CENTERING[company].grid) if (fw <= f + 1e-9 && (bw == null || bw <= b + 1e-9)) return g;
   return 1;
@@ -50,7 +53,7 @@ export function predict(cent, ai) {
   const subs = [ai.corners, ai.edges, ai.surface].map((x) => clamp(Number(x) || 1, 1, 10));
   const min = Math.min(...subs);
   const avg = subs.reduce((a, b) => a + b, 0) / subs.length;
-  const centSub = centeringCap('BGS', cent.front, cent.back);
+  const centSub = centeringCap('BGS', cent.front, cent.back) ?? 10;
   const spreadFor = (isHalf) => {
     let s = ai.confidence === 'high' ? 0 : ai.confidence === 'medium' ? (isHalf ? 0.5 : 1) : (isHalf ? 1 : 1);
     if (ai.photo_quality === 'poor') s += isHalf ? 0.5 : 1;
@@ -58,7 +61,7 @@ export function predict(cent, ai) {
   };
   const out = {};
   for (const k of COMPANY_KEYS) {
-    const cap = centeringCap(k, cent.front, cent.back);
+    const cap = centeringCap(k, cent.front, cent.back) ?? 10;
     let g;
     if (k === 'PSA') g = Math.floor(min + 0.3 * (avg - min) + 0.25); // PSA : le pire défaut domine, pas de demi-point
     else if (k === 'BGS') {
@@ -196,7 +199,8 @@ export function measure(b) {
   const l = b.iL - b.oL, r = b.oR - b.iR, t = b.iT - b.oT, bo = b.oB - b.iB;
   const lr = l + r > 0 ? (100 * l) / (l + r) : 50;
   const tb = t + bo > 0 ? (100 * t) / (t + bo) : 50;
-  return { lr: clamp(lr, 0, 100), tb: clamp(tb, 0, 100) };
+  const bad = !(l > 0 && r > 0 && t > 0 && bo > 0); // lignes croisées : bordure nulle ou négative
+  return { lr: clamp(lr, 0, 100), tb: clamp(tb, 0, 100), ...(bad ? { bad } : {}) };
 }
 
 /** Mosaïque 2×2 des coins (haut-gauche, haut-droit, bas-gauche, bas-droit) pour l'IA et pour l'œil. */
@@ -460,10 +464,12 @@ export async function render(view, uid, { aiEnabled }) {
     const row = (k) => {
       const r = st.cent[k];
       if (!r) return `<div class="pg-cent-row"><b>${SIDE_LABEL[k]}</b><span class="muted">pas encore mesuré</span></div>`;
-      return `<div class="pg-cent-row"><b>${SIDE_LABEL[k]}</b><span>gauche/droite <b>${pct(r.lr)}</b></span><span>haut/bas <b>${pct(r.tb)}</b></span></div>`;
+      const warn = centOk(r) ? '' : `<p class="small neg">⚠️ Mesure incohérente au ${SIDE_LABEL[k].toLowerCase()} : vérifie les 8 lignes (bleu = bord de la carte, rose = fin de la bordure, chaque rose à l’intérieur de son bleu). Cette face est ignorée pour le centrage.</p>`;
+      return `<div class="pg-cent-row"><b>${SIDE_LABEL[k]}</b><span>gauche/droite <b>${pct(r.lr)}</b></span><span>haut/bas <b>${pct(r.tb)}</b></span></div>${warn}`;
     };
-    const caps = st.cent.front
-      ? `<p class="small">Note max permise par le centrage : ${COMPANY_KEYS.map((k) => `${k} <b>${fmtGrade(centeringCap(k, st.cent.front, st.cent.back))}</b>`).join(' · ')}
+    const anyOk = centOk(st.cent.front) || centOk(st.cent.back);
+    const caps = st.cent.front && anyOk
+      ? `<p class="small">Note max permise par le centrage : ${COMPANY_KEYS.map((k) => `${k} <b>${fmtGrade(centeringCap(k, st.cent.front, st.cent.back) ?? 10)}</b>`).join(' · ')}
           ${st.cent.back ? '' : '<span class="muted">(verso non mesuré)</span>'}</p>` : '';
     $('#pgCent', view).innerHTML = row('front') + row('back') + caps;
   }
