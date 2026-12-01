@@ -1211,7 +1211,7 @@ async function renderAccountBox() {
 
 // --- Séries : liste de toutes les extensions ------------------------------------------------
 
-let seriesState = { lang: null, q: '', started: false };
+let seriesState = { lang: null, q: '', started: true };
 
 /** Cartes possédées par extension : Map(setId → Map(cardId → entrées)). */
 function ownedBySet(items, lang) {
@@ -1235,9 +1235,9 @@ async function renderSeries() {
         <select class="input" id="serLang">${langOptions(lang)}</select>
         <input class="input" id="serQ" placeholder="Rechercher une série…" value="${esc(seriesState.q)}">
       </div>
-      <div class="chips">
-        <button class="chip ${seriesState.started ? '' : 'active'}" data-started="">Toutes</button>
-        <button class="chip ${seriesState.started ? 'active' : ''}" data-started="1">Commencées</button>
+      <div class="series-mode">
+        <span class="muted small" id="serMode"></span>
+        <button class="btn small ghost" id="serToggle"></button>
       </div>
       <div id="seriesList"><div class="loader">Chargement des séries…</div></div>
     </section>`;
@@ -1278,7 +1278,13 @@ async function renderSeries() {
         }).join('')}</div>
       </section>`;
     }).join('');
-    $('#seriesList').innerHTML = html || '<p class="empty">Aucune série ne correspond.</p>';
+    $('#serMode').textContent = seriesState.started ? 'Mes séries commencées' : 'Toutes les séries';
+    $('#serToggle').textContent = seriesState.started ? 'Afficher toutes les séries' : 'Seulement mes séries';
+    $('#seriesList').innerHTML = html || (seriesState.started && !q
+      ? `<p class="empty">Tu n'as encore commencé aucune série${owned.size ? '' : ' dans cette langue'}.</p>
+         <button class="btn primary wide" id="serShowAll">Afficher toutes les séries</button>`
+      : '<p class="empty">Aucune série ne correspond.</p>');
+    $('#serShowAll')?.addEventListener('click', () => { seriesState.started = false; draw(); });
     $$('.set-tile', view).forEach((b) => {
       b.onclick = () => {
         // Depuis « Commencées », on ouvre directement sur les cartes possédées.
@@ -1290,13 +1296,7 @@ async function renderSeries() {
   draw();
 
   $('#serQ').oninput = (e) => { seriesState.q = e.target.value; draw(); };
-  $$('[data-started]', view).forEach((c) => {
-    c.onclick = () => {
-      seriesState.started = !!c.dataset.started;
-      $$('[data-started]', view).forEach((x) => x.classList.toggle('active', x === c));
-      draw();
-    };
-  });
+  $('#serToggle').onclick = () => { seriesState.started = !seriesState.started; draw(); window.scrollTo(0, 0); };
 }
 
 // --- Visionneuse verticale plein écran d'une série ---------------------------------------
@@ -1338,7 +1338,7 @@ async function renderSerieView(lang, setId) {
   view.innerHTML = `
     <div class="reel-head">
       <div class="reel-top">
-        <a class="back" href="#/series">‹ Séries</a>
+        <a class="btn small ghost reel-back" href="#/series">‹ Séries</a>
         <div class="reel-title"><b>${esc(set.name)}</b><small id="reelCount"></small></div>
       </div>
       <div class="chips" id="reelFilters">
