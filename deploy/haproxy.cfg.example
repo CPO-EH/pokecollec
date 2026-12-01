@@ -1,4 +1,4 @@
-# PokeCollec derrière HAProxy — blocs à ajouter à ta configuration existante.
+# PokeCollec derrière HAProxy : blocs à ajouter à ta configuration existante.
 # Hypothèse : un frontend HTTPS déjà en place (certificat d'origine Cloudflare), qui aiguille par nom d'hôte.
 
 frontend https_in

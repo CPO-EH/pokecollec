@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Redéploiement de PokeCollec sur le serveur — DOCKER ROOTLESS sous l'utilisateur `pokecollec`
+# Redéploiement de PokeCollec sur le serveur : DOCKER ROOTLESS sous l'utilisateur `pokecollec`
 # (même modèle que lumi / remind / advisor).
 #
 #   Usage :  bash deploy/redeploy.sh
@@ -48,7 +48,7 @@ rm -rf "$APP/css" "$APP/js" "$APP/icons" "$APP/server"
 tar xzf /tmp/pokecollec-deploy.tgz -C "$APP"
 rm -f /tmp/pokecollec-deploy.tgz
 if [ ! -f "$APP/pokecollec.env" ]; then
-  echo "   !! pokecollec.env ABSENT dans $APP — lance d'abord deploy/setup-server.sh." >&2
+  echo "   !! pokecollec.env ABSENT dans $APP : lance d'abord deploy/setup-server.sh." >&2
   exit 1
 fi
 chown -R "$U:$U" "$APP"
@@ -65,4 +65,4 @@ printf '   healthz : '; curl -s -m 6 "http://127.0.0.1:${APP_PORT}/healthz" || {
 echo
 EOF
 
-echo "==> OK — PokeCollec à jour sur $SSH_HOST (port $APP_PORT), Docker ROOTLESS. Données conservées."
+echo "==> OK : PokeCollec à jour sur $SSH_HOST (port $APP_PORT), Docker ROOTLESS. Données conservées."

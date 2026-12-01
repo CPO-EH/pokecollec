@@ -101,7 +101,7 @@ Ensuite chacun ouvre la nouvelle adresse, se reconnecte, et la synchronisation r
 - **Plusieurs instances** : `POKECOLLEC_PUBLISH=3005 POKECOLLEC_INSTANCE=-2 ./deploy/deploy.sh`, puis décommenter
   `server pokecollec2` dans HAProxy. Les instances sont sans état (sessions, quotas, réglages en base ;
   photos en S3) ; les migrations sont protégées par un verrou.
-- **Connexions Postgres** : `DB_POOL_MAX` par instance (10 par défaut) — garder `instances × DB_POOL_MAX` sous la
+- **Connexions Postgres** : `DB_POOL_MAX` par instance (10 par défaut) : garder `instances × DB_POOL_MAX` sous la
   limite du rôle (`CONNECTION LIMIT 40`).
 - **Budget IA** : Administration → plafond global des scans gratuits et plafond absolu par jour.
 

@@ -1,9 +1,9 @@
-# PokeCollec — déploiement prod, Docker ROOTLESS sous l'utilisateur dédié `pokecollec`
+# PokeCollec : déploiement prod, Docker ROOTLESS sous l'utilisateur dédié `pokecollec`
 # (même modèle que lumi / remind / advisor).
 # Port hôte 3004 (lumi:3000, remind:3002, advisor:3003, pokecollec:3004) → joignable par HAProxy.
 # PostgreSQL : le serveur mutualisé, publié sur la loopback de l'hôte (host.docker.internal).
 # Photos : stockage compatible S3 (MinIO existant, Cloudflare R2, OVH, Scaleway…) ou, à défaut,
-# le volume ci-dessous (STORAGE_DRIVER=fs) — voir deploy/README.md.
+# le volume ci-dessous (STORAGE_DRIVER=fs) : voir deploy/README.md.
 name: pokecollec
 
 services:

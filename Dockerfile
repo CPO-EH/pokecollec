@@ -1,6 +1,6 @@
 # syntax=docker/dockerfile:1
 #
-# Image PokeCollec — appli (fichiers statiques) + API Node, exécution NON-root (utilisateur « node »).
+# Image PokeCollec : appli (fichiers statiques) + API Node, exécution NON-root (utilisateur « node »).
 # Associée à Docker rootless sur le serveur, comme Lumi / Advisor. Voir deploy/README.md.
 
 FROM node:24-bookworm-slim AS deps
