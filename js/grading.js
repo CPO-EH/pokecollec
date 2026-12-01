@@ -7,15 +7,15 @@ import { esc } from './ui.js';
  */
 export const COMPANIES = {
   PSA: { label: 'PSA', cert: (n) => `https://www.psacard.com/cert/${encodeURIComponent(n)}` },
-  PCA: { label: 'PCA', lookup: 'https://www.pcagrade.com/' },
+  PCA: { label: 'PCA', cert: (n) => `https://pcagrade.com/fr/check-certification/${encodeURIComponent(n)}` },
   CGC: { label: 'CGC', cert: (n) => `https://www.cgccards.com/certlookup/${encodeURIComponent(n)}/` },
   BGS: { label: 'BGS (Beckett)', lookup: 'https://www.beckett.com/grading/card-lookup' },
-  SGC: { label: 'SGC', lookup: 'https://gosgc.com/' },
-  CCC: { label: 'CCC', lookup: '' },
-  TAG: { label: 'TAG', lookup: 'https://taggrading.com/' },
-  ACE: { label: 'ACE', lookup: '' },
-  AGS: { label: 'AGS', lookup: '' },
-  'Collect Aura': { label: 'Collect Aura', lookup: '' },
+  SGC: { label: 'SGC', lookup: 'https://gosgc.com/cert-code-lookup' },
+  CCC: { label: 'CCC', lookup: 'https://cccgrading.com/fr/verification-carte-ccc' },
+  TAG: { label: 'TAG', cert: (n) => `https://my.taggrading.com/card/${encodeURIComponent(n)}` },
+  ACE: { label: 'ACE', cert: (n) => `https://acegrading.com/cert/${encodeURIComponent(n)}` },
+  AGS: { label: 'AGS', cert: (n) => `https://agscard.com/card/${encodeURIComponent(n)}` },
+  'Collect Aura': { label: 'Collect Aura', cert: (n) => `https://www.collectaura.com/pages/cardsteps-view-card?serialnumber=${encodeURIComponent(n)}` },
   other: { label: 'Autre', lookup: '' },
 };
 
