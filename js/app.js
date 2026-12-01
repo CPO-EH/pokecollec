@@ -3,6 +3,7 @@ import * as db from './db.js';
 import * as scanner from './scanner.js';
 import * as account from './account.js';
 import * as grading from './grading.js';
+import * as pregrade from './pregrade.js';
 import { $, $$, esc, money, dateFr, toast, openSheet, closeSheet } from './ui.js';
 
 const view = $('#view');
@@ -18,7 +19,8 @@ const langOptions = (selected, withAuto = false) =>
 
 // --- Routeur -----------------------------------------------------------------
 
-const routes = { scan: renderScan, search: renderSearch, collection: renderCollection, settings: renderSettings, admin: renderAdmin, series: renderSeries, serie: renderSerieView };
+const routes = { scan: renderScan, search: renderSearch, collection: renderCollection, settings: renderSettings, admin: renderAdmin, series: renderSeries, serie: renderSerieView,
+  pregrade: (uid) => pregrade.render(view, uid, { aiEnabled }) };
 
 function route() {
   // #/serie/fr/sv03.5 → name = 'serie', params = ['fr', 'sv03.5']
@@ -28,7 +30,7 @@ function route() {
   leaveView?.();
   leaveView = null;
   closeSheet();
-  const tab = { admin: 'settings', serie: 'series' }[name] || name;
+  const tab = { admin: 'settings', serie: 'series', pregrade: 'collection' }[name] || name;
   $$('.tabbar a').forEach((a) => a.classList.toggle('active', a.dataset.tab === tab));
   view.scrollTop = 0;
   window.scrollTo(0, 0);
@@ -597,6 +599,22 @@ async function showCard(lang, id) {
 }
 
 /** Numéro affiché : « 13 07/07 » pour un Gem Pack, sinon « 25/165 ». */
+/** Encart « pré-grading » de la fiche : dernière estimation, comparaison avec la note obtenue, bouton. */
+function pregradeBoxHtml(e) {
+  const ev = e.gradeEval;
+  const cmp = pregrade.evalVsActual(e);
+  const cmpTxt = cmp ? {
+    in: `<span class="badge ok">✓ Note obtenue ${esc(cmp.company)} ${esc(String(cmp.actual).replace('.', ','))} : dans la fourchette prédite</span>`,
+    above: `<span class="badge ok">▲ Note obtenue ${esc(String(cmp.actual).replace('.', ','))} : mieux que prévu (${esc(pregrade.rangeLabel(cmp))})</span>`,
+    below: `<span class="badge warn">▼ Note obtenue ${esc(String(cmp.actual).replace('.', ','))} : moins bien que prévu (${esc(pregrade.rangeLabel(cmp))})</span>`,
+  }[cmp.verdict] : '';
+  if (!ev && e.grading) return '';
+  return `<div class="pg-box">
+    ${ev ? `<p class="small"><b>📐 Pré-grading</b> du ${dateFr(ev.at)} : ${esc(pregrade.summary(ev)) || 'centrage mesuré'}</p>${cmpTxt}` : '<p class="small muted">Elle vaut le coup d’être gradée ? Estime sa note à partir de photos.</p>'}
+    ${e.grading ? '' : `<a class="btn small ${ev ? 'ghost' : 'primary'}" href="#/pregrade/${encodeURIComponent(e.uid)}">📐 ${ev ? 'Voir / refaire l’évaluation' : 'Évaluer le gradage'}</a>`}
+  </div>`;
+}
+
 function slabBoxHtml(e) {
   const g = e.grading;
   const link = grading.certLink(g);
@@ -794,7 +812,10 @@ function gradedStats(items) {
   const avg = grades.length ? (grades.reduce((a, b) => a + b, 0) / grades.length).toFixed(1).replace('.', ',') : '—';
   const value = g.reduce((n, e) => n + valueEur(e), 0);
   const companies = [...new Set(g.map((e) => grading.COMPANIES[e.grading.company]?.label ?? e.grading.company))].join(', ');
-  return `<p class="graded-line">🏅 <b>${g.length}</b> carte(s) gradée(s) · note moyenne <b>${avg}</b> · ${money(value)} · ${esc(companies)}</p>`;
+  const cmp = g.map((e) => pregrade.evalVsActual(e)).filter(Boolean);
+  const hit = cmp.filter((c) => c.verdict === 'in').length;
+  return `<p class="graded-line">🏅 <b>${g.length}</b> carte(s) gradée(s) · note moyenne <b>${avg}</b> · ${money(value)} · ${esc(companies)}
+    ${cmp.length ? `<br>📐 Pré-grading : <b>${hit}/${cmp.length}</b> note(s) dans la fourchette prédite` : ''}</p>`;
 }
 
 async function renderCollection() {
@@ -1048,6 +1069,7 @@ async function showEntry(uid) {
       </div>
     </div>
     ${e.grading ? slabBoxHtml(e) : ''}
+    ${pregradeBoxHtml(e)}
     <form class="form" id="editForm">
       <div class="row">
         <label>Variante<select class="input" name="variant">${Object.entries(api.VARIANTS).map(([k, v]) => `<option value="${k}" ${k === e.variant ? 'selected' : ''}>${v}</option>`).join('')}</select></label>

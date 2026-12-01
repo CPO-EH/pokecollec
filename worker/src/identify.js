@@ -59,8 +59,43 @@ Lis l'étiquette : société (PSA, PCA, CGC, Beckett/BGS, SGC, CCC, TAG, ACE, AG
 Pour la langue de la carte, regarde l'étiquette (JAPANESE, FRENCH, GERMAN…) et le texte de la carte.
 Recopie exactement ce qui est imprimé ; si un élément est illisible, laisse-le vide et baisse la confiance.`;
 
-async function askClaude(env, image, system, schema, prompt) {
-  if (typeof image !== 'string' || !image.length || image.length > MAX_IMAGE_BASE64) {
+// Pré-grading : état de la carte (coins, bords, surface) d'après les photos. Le centrage est mesuré par l'appli.
+const SCORE = 'Note de 1 à 10 par pas de 0,5, à la manière d\'un correcteur PSA/BGS (10 = parfait à l\'œil nu)';
+const PregradeSchema = z.object({
+  is_card_photo: z.boolean().describe('true si les photos montrent bien une carte Pokémon hors boîtier'),
+  photo_quality: z.enum(['good', 'acceptable', 'poor']).describe('Qualité des photos pour juger l\'état (netteté, reflets, cadrage)'),
+  photo_advice: z.string().describe('Conseil court pour refaire de meilleures photos si besoin, sinon chaîne vide'),
+  corners: z.number().describe(SCORE + ' pour les coins (blanchiment, coins arrondis, écrasés)'),
+  corners_notes: z.string().describe('Ce que tu vois sur les coins, en une ou deux phrases'),
+  edges: z.number().describe(SCORE + ' pour les bords (éclats, blanchiment des tranches, découpe irrégulière)'),
+  edges_notes: z.string(),
+  surface: z.number().describe(SCORE + ' pour la surface (rayures, griffures du holo, bosses, plis, taches, lignes d\'impression)'),
+  surface_notes: z.string(),
+  defects: z.array(z.object({
+    side: z.enum(['front', 'back']),
+    location: z.enum(['top_left', 'top_right', 'bottom_left', 'bottom_right', 'top', 'bottom', 'left', 'right', 'center']),
+    kind: z.enum(['whitening', 'chip', 'scratch', 'dent', 'crease', 'print_line', 'stain', 'other']),
+    severity: z.enum(['minor', 'moderate', 'major']),
+    description: z.string().describe('Description courte en français'),
+  })).describe('Défauts réellement visibles, du plus grave au moins grave (au plus 10)'),
+  summary: z.string().describe('Bilan en deux phrases maximum, en français'),
+  confidence: z.enum(['high', 'medium', 'low']).describe('Confiance dans l\'évaluation, compte tenu des photos'),
+});
+
+const PREGRADE_SYSTEM = `Tu es un expert du grading de cartes Pokémon (PSA, PCA, CGC, BGS). On te donne des photos d'une carte
+hors boîtier : le recto, éventuellement le verso, et des mosaïques de zooms sur les 4 coins (ordre : haut-gauche,
+haut-droit, bas-gauche, bas-droit). Évalue sévèrement, comme un correcteur professionnel, les coins, les bords et la surface.
+Ne juge PAS le centrage : il est mesuré séparément.
+Le verso révèle le plus souvent le blanchiment des coins et des bords : regarde-le en priorité.
+Ne compte pas comme défaut ce qui vient de la photo (reflet, flou, bruit JPEG, poussière sur l'objectif, pochette plastique),
+mais baisse la confiance et donne un conseil de prise de vue. N'invente pas de défaut invisible ; si un critère ne peut pas
+être jugé (verso absent, photo floue), donne une note prudente et baisse la confiance.
+Repères : 10 = aucun défaut visible même en zoom ; 9 = un défaut minuscule ; 8 = léger blanchiment sur quelques coins
+ou une petite rayure ; 7 = défauts visibles à l'œil nu ; 6 et moins = usure nette, pli, bosse.`;
+
+async function askClaude(env, image, system, schema, prompt, { effort = 'low' } = {}) {
+  const images = Array.isArray(image) ? image : [image];
+  if (!images.length || images.length > 6 || images.some((im) => typeof im !== 'string' || !im.length || im.length > MAX_IMAGE_BASE64)) {
     throw new HttpError(400, 'bad_request', 'Image absente ou trop grande');
   }
   const client = new Anthropic({ apiKey: env.ANTHROPIC_API_KEY });
@@ -68,14 +103,14 @@ async function askClaude(env, image, system, schema, prompt) {
   try {
     response = await client.messages.parse({
       model: MODEL,
-      max_tokens: 4000,
+      max_tokens: 6000,
       system,
-      output_config: { effort: 'low', format: zodOutputFormat(schema) },
+      output_config: { effort, format: zodOutputFormat(schema) },
       messages: [
         {
           role: 'user',
           content: [
-            { type: 'image', source: { type: 'base64', media_type: 'image/jpeg', data: image } },
+            ...images.map((data) => ({ type: 'image', source: { type: 'base64', media_type: 'image/jpeg', data } })),
             { type: 'text', text: prompt },
           ],
         },
@@ -96,6 +131,21 @@ async function askClaude(env, image, system, schema, prompt) {
 export async function readCard(env, image) {
   const { result, usage } = await askClaude(env, image, SYSTEM, CardSchema, 'Lis cette carte.');
   return { card: result, usage };
+}
+
+/**
+ * `images` : { front, back?, frontCorners?, backCorners? } en JPEG base64.
+ */
+export async function pregrade(env, images) {
+  const order = [
+    ['front', 'recto entier'], ['back', 'verso entier'],
+    ['frontCorners', 'mosaïque des 4 coins du recto'], ['backCorners', 'mosaïque des 4 coins du verso'],
+  ].filter(([k]) => typeof images?.[k] === 'string' && images[k].length);
+  if (!order.some(([k]) => k === 'front')) throw new HttpError(400, 'bad_request', 'Photo du recto manquante');
+  const list = order.map(([k]) => images[k]);
+  const prompt = `Images fournies, dans l'ordre : ${order.map(([, l], i) => `${i + 1}) ${l}`).join(', ')}.${order.some(([k]) => k === 'back') ? '' : ' Pas de photo du verso : sois prudent sur les coins et bords.'} Évalue l'état de cette carte.`;
+  const { result, usage } = await askClaude(env, list, PREGRADE_SYSTEM, PregradeSchema, prompt, { effort: 'medium' });
+  return { pregrade: result, usage };
 }
 
 export async function readSlab(env, image) {

@@ -113,7 +113,7 @@ export function captureFrame(video, frame) {
 }
 
 /** Charge une photo importée ; si elle est plus large qu'une carte, on garde la zone centrale. */
-export async function fileToCanvas(file, { crop = true } = {}) {
+export async function fileToCanvas(file, { crop = true, max = 1600 } = {}) {
   const bmp = await createImageBitmap(file, { imageOrientation: 'from-image' }).catch(async () => {
     const im = new Image();
     im.src = URL.createObjectURL(file);
@@ -125,7 +125,6 @@ export async function fileToCanvas(file, { crop = true } = {}) {
   if (crop && w / h > CARD_RATIO * 1.25) sw = h * CARD_RATIO;
   else if (crop && w / h < CARD_RATIO / 1.25) sh = w / CARD_RATIO;
   const canvas = document.createElement('canvas');
-  const max = 1600;
   const k = Math.min(1, max / Math.max(sw, sh));
   canvas.width = Math.round(sw * k);
   canvas.height = Math.round(sh * k);
@@ -164,7 +163,7 @@ function band(src, y0, y1, targetW = 1400, x0 = 0, x1 = 1) {
 // --- Reconnaissance par IA (Claude via le relais) -----------------------------
 
 /** Réduit l'image (côté le plus long ≤ max px) et la renvoie en JPEG base64, sans préfixe. */
-function toJpegBase64(src, max = 1000, quality = 0.85) {
+export function toJpegBase64(src, max = 1000, quality = 0.85) {
   const k = Math.min(1, max / Math.max(src.width, src.height));
   const c = document.createElement('canvas');
   c.width = Math.round(src.width * k);
@@ -243,6 +242,15 @@ export async function recognizeSlab(canvas) {
   const data = await api('/identify', { method: 'POST', body: { image: toJpegBase64(canvas, 1200), mode: 'slab' }, timeout: 30000 });
   if (!data.slab?.is_graded_slab) throw new Error('Pas de slab de gradation détecté sur la photo');
   return data;
+}
+
+/**
+ * Pré-grading : l'IA juge coins, bords et surface. `images` : { front, back?, frontCorners?, backCorners? } (canvas).
+ */
+export async function pregradeAI(images) {
+  const body = { mode: 'pregrade', images: {} };
+  for (const [k, c] of Object.entries(images)) if (c) body.images[k] = toJpegBase64(c, k.endsWith('Corners') ? 900 : 1400, 0.88);
+  return api('/identify', { method: 'POST', body, timeout: 90000 });
 }
 
 /**
