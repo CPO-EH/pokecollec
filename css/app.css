@@ -277,6 +277,9 @@ legend { font-size: 0.8rem; color: var(--muted); margin-bottom: 6px; }
 .manual-top { display: flex; gap: 12px; align-items: flex-start; }
 .manual-thumb { width: 34%; max-width: 150px; border-radius: 10px; flex: 0 0 auto; }
 
+.gem-hint { margin: 0; padding: 8px 10px; border-radius: 10px; background: color-mix(in srgb, var(--accent) 12%, transparent); }
+.links { display: flex; flex-wrap: wrap; gap: 6px; margin: 10px 0 4px; }
+
 /* Compte */
 .seg { display: grid; grid-template-columns: 1fr 1fr; gap: 4px; padding: 4px; margin-bottom: 12px; border-radius: 12px; background: var(--surface-2); }
 .seg button { min-height: 38px; border: 0; border-radius: 9px; background: none; color: var(--muted); font: inherit; font-weight: 600; cursor: pointer; }

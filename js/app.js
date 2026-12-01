@@ -312,6 +312,8 @@ function showManual(q = {}) {
         <label>N°<input class="input" name="localId" value="${esc(q.number || '')}" autocomplete="off"></label>
         <label>/ Total<input class="input" name="total" value="${esc(q.total || '')}" inputmode="numeric"></label>
       </div>
+      <p class="small gem-hint" id="gemHint" hidden></p>
+      <label>Nom anglais (optionnel, aide à trouver le prix)<input class="input" name="altName" value="${esc(q.altName || '')}" autocomplete="off" placeholder="ex. Applin"></label>
       <div class="row">
         <label>Langue<select class="input" name="lang">${langOptions(lang)}</select></label>
         <label>Variante<select class="input" name="variant">${Object.entries(api.VARIANTS).map(([k, v]) => `<option value="${k}">${v}</option>`).join('')}</select></label>
@@ -327,9 +329,28 @@ function showManual(q = {}) {
       <button class="btn primary">Ajouter à la collection</button>
     </form>`);
   const form = $('#manualForm', body);
+  // Gem Pack chinois : numéro « groupe position/07 » et rareté déduite de la position.
+  const gemInfo = () => {
+    const vol = api.gemPackVolume(form.setName.value);
+    const gem = vol ? api.parseGemNumber(form.localId.value, form.total.value) : null;
+    return { vol, gem };
+  };
+  const updGem = () => {
+    const { vol, gem } = gemInfo();
+    const hint = $('#gemHint', body);
+    hint.hidden = !vol;
+    if (!vol) return;
+    hint.innerHTML = gem
+      ? `💎 Gem Pack Vol.${vol} · groupe ${gem.group}, carte ${gem.pos}/7 · <b>${api.GEM_RARITY[gem.pos]}</b> (probable)`
+      : `💎 Gem Pack Vol.${vol} : saisis le numéro comme imprimé, ex. « 13 07 » avec « 07 » en total.`;
+  };
+  ['setName', 'localId', 'total'].forEach((n) => form[n].addEventListener('input', updGem));
+  updGem();
+
   form.onsubmit = async (e) => {
     e.preventDefault();
     const f = Object.fromEntries(new FormData(form));
+    const { vol, gem } = gemInfo();
     const now = new Date().toISOString();
     const uid = db.uid();
     const num = (x) => (x === '' || x == null ? null : parseFloat(x));
@@ -341,10 +362,14 @@ function showManual(q = {}) {
       name: f.name.trim(),
       setId: '',
       setName: f.setName.trim(),
-      localId: f.localId.trim(),
-      total: f.total ? parseInt(f.total, 10) : null,
+      setCode: f.setName.trim(),
+      altName: f.altName.trim(),
+      // Gem Pack : numéro unique « groupe×100 + position » (ex. 1307), comme PriceCharting.
+      localId: gem ? String(gem.group * 100 + gem.pos) : f.localId.trim(),
+      total: gem ? null : (f.total ? parseInt(f.total, 10) : null),
+      gem: gem ? { vol, ...gem } : null,
       image: thumb,
-      rarity: '',
+      rarity: gem ? `${api.GEM_RARITY[gem.pos]} (probable)` : '',
       variant: f.variant,
       condition: f.condition,
       qty: Math.max(1, parseInt(f.qty, 10) || 1),
@@ -487,6 +512,23 @@ async function showCard(lang, id) {
   if (note) note.innerHTML = `Existe en : ${checks.filter(Boolean).map(esc).join(' · ')}<br><span class="muted">Touchez une langue pour voir la fiche correspondante.</span>`;
 }
 
+/** Numéro affiché : « 13 07/07 » pour un Gem Pack, sinon « 25/165 ». */
+function numLabel(e) {
+  if (e.gem) return `${e.gem.group} ${String(e.gem.pos).padStart(2, '0')}/07`;
+  return `${e.localId ?? ''}${e.total ? '/' + e.total : ''}`;
+}
+
+/** Liens pour vérifier une carte chinoise ou ajoutée à la main (pas de base ouverte pour le chinois simplifié). */
+function chinaLinks(e) {
+  const vol = e.gem?.vol || api.gemPackVolume(e.setCode || e.setName);
+  return `<div class="links">
+    <a class="btn small ghost" target="_blank" rel="noopener" href="${api.priceChartingUrl(e)}">Vérifier le prix (PriceCharting) ↗</a>
+    ${vol ? `<a class="btn small ghost" target="_blank" rel="noopener" href="${api.priceChartingGemSetUrl(vol)}">Toutes les cartes du Gem Pack ${vol} ↗</a>` : ''}
+    ${e.lang === 'zh-cn' || e.custom ? `<a class="btn small ghost" target="_blank" rel="noopener" href="${api.KADO_CN_URL}">Base KADO (chinois) ↗</a>` : ''}
+  </div>
+  <p class="muted small">Prix PriceCharting en $ (ventes eBay). ${e.altName ? '' : 'Renseigne le nom anglais pour une recherche plus précise.'}</p>`;
+}
+
 function pricesHtml(card, lang) {
   const cm = card.pricing?.cardmarket;
   const tp = card.pricing?.tcgplayer;
@@ -523,7 +565,8 @@ function pricesHtml(card, lang) {
   }
   html += `</div>
     <p class="muted small">Cote Cardmarket toutes langues confondues : une carte japonaise ou allemande peut se vendre plus ou moins cher que l'anglaise ou la française.</p>
-    <a class="btn ghost" target="_blank" rel="noopener" href="${api.cardmarketUrl(card, lang)}">Voir les offres sur Cardmarket ↗</a>`;
+    <a class="btn ghost" target="_blank" rel="noopener" href="${api.cardmarketUrl(card, lang)}">Voir les offres sur Cardmarket ↗</a>
+    ${lang.startsWith('zh') ? chinaLinks({ name: card.name, setName: card.set?.name, localId: card.localId }) : ''}`;
   return html;
 }
 
@@ -623,7 +666,7 @@ function tileHtml(e) {
       ${e.qty > 1 ? `<span class="qty">×${e.qty}</span>` : ''}
       <span class="flag">${api.LANGS[e.lang]?.flag ?? e.lang}</span>
       <b>${esc(e.name)}</b>
-      <small>${esc(e.setName)} · ${esc(e.localId)}${e.total ? '/' + e.total : ''}${tags.length ? ' · ' + tags.join(', ') : ''}</small>
+      <small>${esc(e.setName)} · ${esc(numLabel(e))}${tags.length ? ' · ' + tags.join(', ') : ''}</small>
       <span class="price">${e.price ? money(e.price.value, e.price.currency) : '—'}</span>
     </button>`;
 }
@@ -851,13 +894,14 @@ async function showEntry(uid) {
       <img class="detail-img" src="${api.img(e.image, 'high')}" alt="${esc(e.name)}">
       <div class="detail-info">
         <h2>${esc(e.name)}</h2>
-        <p class="muted">${esc(e.setName)} · n° ${esc(e.localId)}${e.total ? '/' + e.total : ''}</p>
+        <p class="muted">${esc(e.setName)} · n° ${esc(numLabel(e))}${e.gem ? ' · ' + esc(e.rarity) : ''}</p>
         <p class="tags"><span class="badge">${api.LANGS[e.lang]?.flag ?? ''} ${api.LANGS[e.lang]?.label ?? e.lang}</span>${e.rarity ? `<span class="badge">${esc(e.rarity)}</span>` : ''}</p>
         <div class="price-main big"><small>Cote unitaire${e.price ? ' · ' + e.price.source : ''}</small><strong>${e.price ? money(e.price.value, e.price.currency) : '—'}</strong>
           ${e.qty > 1 && e.price ? `<small>Total ×${e.qty} : ${money(e.price.value * e.qty, e.price.currency)}</small>` : ''}
           ${gain != null ? `<small class="${gain >= 0 ? 'pos' : 'neg'}">${gain >= 0 ? '+' : ''}${money(gain)} vs achat</small>` : ''}
         </div>
         <p class="muted small">Ajoutée le ${dateFr(e.addedAt)}${e.price?.updated ? ` · cote du ${dateFr(e.price.updated)}` : ''}</p>
+        ${e.custom || e.lang.startsWith('zh') ? chinaLinks(e) : ''}
       </div>
     </div>
     <form class="form" id="editForm">
@@ -870,6 +914,7 @@ async function showEntry(uid) {
         <label>Prix d'achat (€)<input class="input" name="buyPrice" type="number" min="0" step="0.01" value="${e.buyPrice ?? ''}" inputmode="decimal"></label>
         ${e.custom ? `<label>Valeur estimée (€)<input class="input" name="value" type="number" min="0" step="0.01" value="${e.price?.value ?? ''}" inputmode="decimal"></label>` : ''}
       </div>
+      ${e.custom ? `<label>Nom anglais (pour la recherche de prix)<input class="input" name="altName" value="${esc(e.altName || '')}" autocomplete="off"></label>` : ''}
       <div class="row">
         <button class="btn primary">Enregistrer</button>
         ${e.custom ? '' : '<button type="button" class="btn ghost" id="openCard">Fiche & cote</button>'}
@@ -886,6 +931,7 @@ async function showEntry(uid) {
     const variantChanged = f.variant !== e.variant;
     Object.assign(e, { variant: f.variant, condition: f.condition, qty, buyPrice: f.buyPrice === '' ? null : parseFloat(f.buyPrice), updatedAt: new Date().toISOString() });
     if (e.custom) {
+      e.altName = (f.altName || '').trim();
       e.price = f.value === '' ? null : { value: parseFloat(f.value), currency: 'EUR', source: 'Estimation perso', updated: e.updatedAt };
     }
     if (variantChanged && !e.custom) {

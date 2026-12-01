@@ -193,6 +193,49 @@ export function availableVariants(card) {
   return list.length ? list : ['normal'];
 }
 
+// --- Cartes chinoises : Gem Pack (宝石包, codes CBB1C…CBB6C) et liens de vérification ------
+
+/** Numéro de volume d'un Gem Pack chinois à partir du code d'extension (« CBB6C » → 6), sinon null. */
+export function gemPackVolume(setCode) {
+  const m = /^CBB(\d+)C$/i.exec(String(setCode || '').trim());
+  return m ? parseInt(m[1], 10) : null;
+}
+
+/**
+ * Numérotation Gem Pack : chaque Pokémon a 7 cartes, imprimées « groupe position/07 ».
+ * Accepte « 13 07 » (+ total 07), « 1307 » (+ total 07 ou vide) ou « 13-07 ».
+ * @returns {{group: number, pos: number} | null}
+ */
+export function parseGemNumber(number, total) {
+  const n = String(number || '').trim();
+  const t = String(total || '').trim();
+  if (t && parseInt(t, 10) !== 7) return null;
+  const m = /^(\d{1,2})[\s-]+0?([1-7])$/.exec(n) || /^(\d{1,2})0([1-7])$/.exec(n);
+  return m ? { group: parseInt(m[1], 10), pos: parseInt(m[2], 10) } : null;
+}
+
+/** Rareté probable selon la position dans le groupe (1-2 C, 3-4 U, 5 R, 6 RR, 7 IR). */
+export const GEM_RARITY = ['', 'Commune', 'Commune', 'Peu commune', 'Peu commune', 'Rare', 'Double rare', 'Illustration rare'];
+
+/** Lien de recherche de prix PriceCharting (ventes eBay, en $) pour une carte chinoise. */
+export function priceChartingUrl(e) {
+  const vol = gemPackVolume(e.setCode || e.setName);
+  const parts = ['pokemon chinese'];
+  if (vol) parts.push(vol === 1 ? 'gem pack' : `gem pack ${vol}`);
+  else if (e.setCode || e.setName) parts.push(e.setCode || e.setName);
+  if (e.altName) parts.push(e.altName);
+  if (e.gem) parts.push(String(e.gem.group * 100 + e.gem.pos));
+  else if (e.localId) parts.push(String(e.localId));
+  return `https://www.pricecharting.com/search-products?type=prices&q=${encodeURIComponent(parts.join(' '))}`;
+}
+
+/** Page de la série Gem Pack sur PriceCharting (toutes les cartes et leurs prix). */
+export function priceChartingGemSetUrl(vol) {
+  return `https://www.pricecharting.com/console/pokemon-chinese-gem-pack${vol > 1 ? '-' + vol : ''}`;
+}
+
+export const KADO_CN_URL = 'https://www.kado.hk/database/cn';
+
 export function cardmarketUrl(card, lang) {
   const site = ['fr', 'de', 'es', 'it'].includes(lang) ? lang : 'en';
   const q = `${card.name} ${card.localId ?? ''}`.trim();
