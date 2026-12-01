@@ -5,7 +5,7 @@ import { HttpError } from './auth.js';
 import { readCard } from './identify.js';
 
 const MAX_OPS = 500; // opérations de synchronisation par requête
-const MAX_ENTRY = 20_000; // taille max d'une carte (JSON)
+const MAX_ENTRY = 150_000; // taille max d'une carte (JSON, photo miniature incluse pour les cartes manuelles)
 const nowIso = () => new Date().toISOString();
 const today = () => nowIso().slice(0, 10);
 

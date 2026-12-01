@@ -252,6 +252,11 @@ legend { font-size: 0.8rem; color: var(--muted); margin-bottom: 6px; }
 .toast.warn { background: var(--warn); color: #2a1a00; }
 .credits { margin-top: 24px; }
 
+/* Ajout manuel */
+.manual-btn { margin-top: 14px; }
+.manual-top { display: flex; gap: 12px; align-items: flex-start; }
+.manual-thumb { width: 34%; max-width: 150px; border-radius: 10px; flex: 0 0 auto; }
+
 /* Compte */
 .seg { display: grid; grid-template-columns: 1fr 1fr; gap: 4px; padding: 4px; margin-bottom: 12px; border-radius: 12px; background: var(--surface-2); }
 .seg button { min-height: 38px; border: 0; border-radius: 9px; background: none; color: var(--muted); font: inherit; font-weight: 600; cursor: pointer; }

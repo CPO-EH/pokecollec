@@ -10,6 +10,8 @@ export const LANGS = {
   it: { label: 'Italiano', flag: '🇮🇹' },
   pt: { label: 'Português', flag: '🇵🇹' },
   ja: { label: '日本語', flag: '🇯🇵' },
+  'zh-cn': { label: '简体中文', flag: '🇨🇳' },
+  'zh-tw': { label: '繁體中文', flag: '🇹🇼' },
 };
 
 export const VARIANTS = {
@@ -58,7 +60,9 @@ export async function setName(lang, setId) {
 export const setIdOf = (cardId) => cardId.slice(0, cardId.lastIndexOf('-'));
 
 export function img(base, quality = 'low') {
-  return base ? `${base}/${quality}.webp` : 'icons/icon.svg';
+  if (!base) return 'icons/icon.svg';
+  if (base.startsWith('data:')) return base; // photo d'une carte ajoutée manuellement
+  return `${base}/${quality}.webp`;
 }
 
 // --- Identification d'une carte à partir du texte reconnu -----------------

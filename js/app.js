@@ -8,7 +8,7 @@ const view = $('#view');
 let settings = db.getSettings();
 let leaveView = null;
 
-const OCR_LANGS = { fra: 'Français', eng: 'Anglais', deu: 'Allemand', spa: 'Espagnol', ita: 'Italien', por: 'Portugais', jpn: 'Japonais' };
+const OCR_LANGS = { fra: 'Français', eng: 'Anglais', deu: 'Allemand', spa: 'Espagnol', ita: 'Italien', por: 'Portugais', jpn: 'Japonais', chi_sim: 'Chinois simplifié', chi_tra: 'Chinois traditionnel' };
 const CONDITIONS = { MT: 'Mint', NM: 'Near Mint', EX: 'Excellent', GD: 'Good', LP: 'Light Played', PL: 'Played', PO: 'Poor' };
 
 const langOptions = (selected, withAuto = false) =>
@@ -166,6 +166,17 @@ function flash() {
 
 const aiEnabled = () => account.isLoggedIn();
 
+// Dernière photo analysée : sert de miniature si la carte est ajoutée manuellement.
+let lastScan = { thumb: null, setCode: '' };
+function thumbnail(canvas, width = 320) {
+  const k = width / canvas.width;
+  const c = document.createElement('canvas');
+  c.width = width;
+  c.height = Math.round(canvas.height * k);
+  c.getContext('2d').drawImage(canvas, 0, 0, c.width, c.height);
+  return c.toDataURL('image/jpeg', 0.7);
+}
+
 async function analyse(canvas) {
   const out = $('#scanResult');
   const forcedLang = $('#scanLang')?.value || '';
@@ -204,6 +215,7 @@ async function analyse(canvas) {
       toast(`Lecture impossible : ${err.message}`, 'warn');
     }
   }
+  lastScan = { thumb: thumbnail(canvas), setCode: r.setCode || '' };
   const lang = forcedLang || r.lang || settings.cardLang;
   const langNote = r.lang
     ? (forcedLang && forcedLang !== r.lang
@@ -229,9 +241,13 @@ async function analyse(canvas) {
     <div id="candidates"></div>`;
 
   const form = $('#idForm');
-  form.onsubmit = (e) => { e.preventDefault(); runIdentify({ ...Object.fromEntries(new FormData(form)), altName: r.altName }); };
-  if (r.name || r.number) runIdentify({ name: r.name, number: r.number, total: r.total, lang, altName: r.altName });
-  else $('#candidates').innerHTML = `<p class="empty">Aucun texte exploitable. Corrigez le nom ou le numéro, ou reprenez la photo plus près.</p>`;
+  form.onsubmit = (e) => { e.preventDefault(); runIdentify({ ...Object.fromEntries(new FormData(form)), altName: r.altName, setCode: r.setCode }); };
+  if (r.name || r.number) runIdentify({ name: r.name, number: r.number, total: r.total, lang, altName: r.altName, setCode: r.setCode });
+  else {
+    const box = $('#candidates');
+    box.innerHTML = `<p class="empty">Aucun texte exploitable. Corrigez le nom ou le numéro, ou reprenez la photo plus près.</p>${manualButton()}`;
+    bindManual(box, { lang });
+  }
 }
 
 async function runIdentify(q) {
@@ -247,20 +263,99 @@ async function runIdentify(q) {
       list = local.filter(Boolean);
     }
     if (!list.length) {
-      box.innerHTML = `<p class="empty">Aucune carte trouvée pour « ${esc(q.name)} ${esc(q.number)}${q.total ? '/' + esc(q.total) : ''} ». Vérifiez les champs ou utilisez la Recherche.</p>`;
+      box.innerHTML = `<p class="empty">Aucune carte trouvée pour « ${esc(q.name)} ${esc(q.number)}${q.total ? '/' + esc(q.total) : ''} ».<br>
+        Vérifiez les champs, ou la carte n'est peut-être pas dans la base (cartes chinoises, promos rares…).</p>${manualButton(true)}`;
+      bindManual(box, q);
       return;
     }
     if (list.length === 1) {
-      box.innerHTML = `<p class="muted small">1 carte correspondante :</p>${await cardGrid(list, q.lang)}`;
+      box.innerHTML = `<p class="muted small">1 carte correspondante :</p>${await cardGrid(list, q.lang)}${manualButton()}`;
       bindGrid(box, q.lang);
+      bindManual(box, q);
       showCard(q.lang, list[0].id);
       return;
     }
-    box.innerHTML = `<p class="muted small">${list.length} cartes possibles — touchez la bonne :</p>${await cardGrid(list, q.lang)}`;
+    box.innerHTML = `<p class="muted small">${list.length} cartes possibles — touchez la bonne :</p>${await cardGrid(list, q.lang)}${manualButton()}`;
     bindGrid(box, q.lang);
+    bindManual(box, q);
   } catch (err) {
     box.innerHTML = `<p class="empty">Erreur réseau : ${esc(err.message)}</p>`;
   }
+}
+
+// --- Ajout manuel (carte absente de la base) ----------------------------------------------
+
+const manualButton = (primary = false) =>
+  `<button type="button" class="btn ${primary ? 'primary' : 'ghost'} wide manual-btn">✍️ ${primary ? 'Ajouter cette carte manuellement' : 'Aucune ne correspond ? Ajouter manuellement'}</button>`;
+
+function bindManual(root, q) {
+  const b = $('.manual-btn', root);
+  if (b) b.onclick = () => showManual(q);
+}
+
+function showManual(q = {}) {
+  const lang = q.lang || settings.cardLang;
+  const thumb = q.noPhoto ? null : lastScan.thumb;
+  const body = openSheet(`
+    <h2>Ajouter manuellement</h2>
+    <p class="muted small">Pour une carte absente de la base (cartes chinoises, promos rares…). Pas de cote automatique :
+      indique ta propre estimation si tu veux qu'elle compte dans la valeur de la collection.</p>
+    <form class="form" id="manualForm">
+      <div class="manual-top">
+        ${thumb ? `<img class="manual-thumb" src="${thumb}" alt="Photo">` : ''}
+        <div class="grow form">
+          <label>Nom<input class="input" name="name" value="${esc(q.name || '')}" required autocomplete="off"></label>
+          <label>Extension (nom ou code)<input class="input" name="setName" value="${esc(q.setCode || lastScan.setCode || '')}" placeholder="ex. CBB6C" autocomplete="off"></label>
+        </div>
+      </div>
+      <div class="row">
+        <label>N°<input class="input" name="localId" value="${esc(q.number || '')}" autocomplete="off"></label>
+        <label>/ Total<input class="input" name="total" value="${esc(q.total || '')}" inputmode="numeric"></label>
+      </div>
+      <div class="row">
+        <label>Langue<select class="input" name="lang">${langOptions(lang)}</select></label>
+        <label>Variante<select class="input" name="variant">${Object.entries(api.VARIANTS).map(([k, v]) => `<option value="${k}">${v}</option>`).join('')}</select></label>
+      </div>
+      <div class="row">
+        <label>État<select class="input" name="condition">${Object.entries(CONDITIONS).map(([k, v]) => `<option value="${k}" ${k === 'NM' ? 'selected' : ''}>${v}</option>`).join('')}</select></label>
+        <label>Quantité<input class="input" name="qty" type="number" min="1" value="1" inputmode="numeric"></label>
+      </div>
+      <div class="row">
+        <label>Prix d'achat (€)<input class="input" name="buyPrice" type="number" min="0" step="0.01" inputmode="decimal" placeholder="optionnel"></label>
+        <label>Valeur estimée (€)<input class="input" name="value" type="number" min="0" step="0.01" inputmode="decimal" placeholder="optionnel"></label>
+      </div>
+      <button class="btn primary">Ajouter à la collection</button>
+    </form>`);
+  const form = $('#manualForm', body);
+  form.onsubmit = async (e) => {
+    e.preventDefault();
+    const f = Object.fromEntries(new FormData(form));
+    const now = new Date().toISOString();
+    const uid = db.uid();
+    const num = (x) => (x === '' || x == null ? null : parseFloat(x));
+    await account.saveEntry({
+      uid,
+      cardId: `custom:${uid}`,
+      custom: true,
+      lang: f.lang,
+      name: f.name.trim(),
+      setId: '',
+      setName: f.setName.trim(),
+      localId: f.localId.trim(),
+      total: f.total ? parseInt(f.total, 10) : null,
+      image: thumb,
+      rarity: '',
+      variant: f.variant,
+      condition: f.condition,
+      qty: Math.max(1, parseInt(f.qty, 10) || 1),
+      buyPrice: num(f.buyPrice),
+      price: num(f.value) != null ? { value: num(f.value), currency: 'EUR', source: 'Estimation perso', updated: now } : null,
+      addedAt: now,
+      updatedAt: now,
+    });
+    toast(`${f.name.trim()} ajouté à la collection ✓`, 'ok');
+    closeSheet();
+  };
 }
 
 async function cardGrid(cards, lang) {
@@ -484,7 +579,11 @@ async function doSearch(raw, lang) {
     const list = m && m[1]
       ? await api.identify({ lang, name: m[1], number: m[2], total: m[3] })
       : await api.searchCards(lang, q);
-    if (!list.length) { out.innerHTML = `<p class="empty">Aucun résultat.</p>`; return; }
+    if (!list.length) {
+      out.innerHTML = `<p class="empty">Aucun résultat.</p>${manualButton(true)}`;
+      bindManual(out, { name: (m && m[1]) || q, number: m?.[2], total: m?.[3], lang, noPhoto: true });
+      return;
+    }
     // Les plus récentes d'abord quand la recherche est uniquement par nom.
     const sorted = m && m[1] ? list : api.sortRecent(list).slice(0, 200);
     out.innerHTML = `<p class="muted small">${list.length} résultat(s)</p>${await cardGrid(sorted, lang)}`;
@@ -562,7 +661,7 @@ async function refreshPrices(items) {
   btn.disabled = true;
   api.clearCache();
   let done = 0, failed = 0;
-  const queue = [...items];
+  const queue = items.filter((e) => !e.custom); // cartes manuelles : pas de cote automatique
   const worker = async () => {
     while (queue.length) {
       const e = queue.shift();
@@ -610,10 +709,11 @@ async function showEntry(uid) {
       <div class="row">
         <label>Quantité<input class="input" name="qty" type="number" min="0" value="${e.qty}" inputmode="numeric"></label>
         <label>Prix d'achat (€)<input class="input" name="buyPrice" type="number" min="0" step="0.01" value="${e.buyPrice ?? ''}" inputmode="decimal"></label>
+        ${e.custom ? `<label>Valeur estimée (€)<input class="input" name="value" type="number" min="0" step="0.01" value="${e.price?.value ?? ''}" inputmode="decimal"></label>` : ''}
       </div>
       <div class="row">
         <button class="btn primary">Enregistrer</button>
-        <button type="button" class="btn ghost" id="openCard">Fiche & cote</button>
+        ${e.custom ? '' : '<button type="button" class="btn ghost" id="openCard">Fiche & cote</button>'}
       </div>
       <button type="button" class="btn danger" id="delBtn">Retirer de la collection</button>
     </form>`);
@@ -626,7 +726,10 @@ async function showEntry(uid) {
     if (qty <= 0) { await account.removeEntry(uid); toast('Carte retirée'); closeSheet(); renderCollection(); return; }
     const variantChanged = f.variant !== e.variant;
     Object.assign(e, { variant: f.variant, condition: f.condition, qty, buyPrice: f.buyPrice === '' ? null : parseFloat(f.buyPrice), updatedAt: new Date().toISOString() });
-    if (variantChanged) {
+    if (e.custom) {
+      e.price = f.value === '' ? null : { value: parseFloat(f.value), currency: 'EUR', source: 'Estimation perso', updated: e.updatedAt };
+    }
+    if (variantChanged && !e.custom) {
       const card = await api.getCard(e.lang, e.cardId).catch(() => null);
       if (card) e.price = api.priceOf(card, e.variant);
     }
@@ -635,7 +738,7 @@ async function showEntry(uid) {
     closeSheet();
     renderCollection();
   };
-  $('#openCard', body).onclick = () => showCard(e.lang, e.cardId);
+  if (!e.custom) $('#openCard', body).onclick = () => showCard(e.lang, e.cardId);
   $('#delBtn', body).onclick = async () => {
     if (!confirm(`Retirer ${e.name} de la collection ?`)) return;
     await account.removeEntry(uid);

@@ -13,8 +13,8 @@ const CardSchema = z.object({
   english_name: z.string().describe('Nom anglais officiel de la carte si tu le connais (ex. "Ponyta", "Charizard ex"), sinon chaîne vide'),
   number: z.string().describe('Numéro de la carte dans l\'extension, avant la barre (ex. "077" pour "077/165"), ou code promo (ex. "SWSH050"). Chaîne vide si illisible'),
   total: z.string().describe('Nombre après la barre (ex. "165" pour "077/165"). Chaîne vide s\'il n\'y en a pas'),
-  set_code: z.string().describe('Code d\'extension imprimé en bas (ex. "MEW", "PAR", "SVI", "SM12a"), chaîne vide si absent'),
-  language: z.enum(['fr', 'en', 'de', 'es', 'it', 'pt', 'ja', 'other']).describe('Langue du texte imprimé sur la carte'),
+  set_code: z.string().describe('Code d\'extension imprimé en bas (ex. "MEW", "PAR", "SVI", "SM12a", "CBB6C"), chaîne vide si absent'),
+  language: z.enum(['fr', 'en', 'de', 'es', 'it', 'pt', 'ja', 'zh-cn', 'zh-tw', 'other']).describe('Langue du texte imprimé sur la carte'),
   confidence: z.enum(['high', 'medium', 'low']).describe('Confiance globale dans la lecture'),
 });
 
@@ -23,7 +23,9 @@ Extrais exactement ce qui est imprimé : le nom de la carte (en haut), le numér
 le code d'extension et la langue du texte de la carte. Le nom doit être recopié dans la langue de la carte, avec les
 suffixes qui en font partie (ex, EX, GX, V, VMAX, VSTAR). Pour la langue, fie-toi aux mots imprimés
 (PV/Faiblesse = français, HP/Weakness = anglais, KP/Schwäche = allemand, PS/Debilidad = espagnol, PS/Debolezza = italien,
-PS/Fraqueza = portugais, caractères japonais = japonais) et au code langue imprimé près du numéro s'il existe.
+PS/Fraqueza = portugais, kana japonais = japonais, chinois simplifié (ex. 宝石包, 弱点, 撤退) = zh-cn,
+chinois traditionnel (ex. 寶石包, 弱點) = zh-tw ; les codes d'extension chinois simplifiés finissent souvent par "C",
+ex. CBB6C, CSV8C) et au code langue imprimé près du numéro s'il existe.
 Si un élément est illisible, laisse le champ vide et baisse la confiance plutôt que d'inventer.`;
 
 export async function readCard(env, image) {
