@@ -15,7 +15,7 @@ export const COMPANIES = {
   TAG: { label: 'TAG', cert: (n) => `https://my.taggrading.com/card/${encodeURIComponent(n)}` },
   ACE: { label: 'ACE', cert: (n) => `https://acegrading.com/cert/${encodeURIComponent(n)}` },
   AGS: { label: 'AGS', cert: (n) => `https://agscard.com/card/${encodeURIComponent(n)}` },
-  NXR: { label: 'NXR', lookup: '' },
+  NXR: { label: 'NXR', lookup: 'https://nxrgrading.com/verify' }, // formulaire : saisir l'ID (ex. NXR123456)
   'Collect Aura': { label: 'Collect Aura', cert: (n) => `https://www.collectaura.com/pages/cardsteps-view-card?serialnumber=${encodeURIComponent(n)}` },
   other: { label: 'Autre', lookup: '' },
 };
