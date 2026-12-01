@@ -778,7 +778,12 @@ async function renderAccountBox() {
         $('#authErr', box).textContent = '';
         try {
           const n = await account.unownedLocalCount();
-          const keepLocal = n > 0 && confirm(`Ajouter à ton compte les ${n} carte(s) déjà enregistrée(s) sur cet appareil ?\n(Annuler = les effacer de cet appareil)`);
+          // Jamais de perte : refuser annule la connexion au lieu d'effacer les cartes.
+          if (n > 0 && !confirm(`Les ${n} carte(s) de cet appareil vont être ajoutées à ton compte « ${f.username.trim()} ».\n\nOK pour continuer, Annuler pour ne pas te connecter (rien n'est effacé).`)) {
+            btn.disabled = false;
+            return;
+          }
+          const keepLocal = true;
           if (mode === 'login') await account.login(f.username.trim(), f.password, { keepLocal });
           else await account.register(f.username.trim(), f.password, f.invite || '', { keepLocal });
           toast(`Bienvenue ${f.username.trim()} ✓`, 'ok');
