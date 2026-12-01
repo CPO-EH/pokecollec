@@ -10,7 +10,9 @@ const out = path.resolve(process.argv[2] || 'd1-export.json');
 const npx = process.platform === 'win32' ? 'npx.cmd' : 'npx';
 
 function select(sql) {
-  const raw = execFileSync(npx, ['wrangler', 'd1', 'execute', 'pokecollec', '--remote', '--json', '--command', sql],
+  // Sous Windows (npx.cmd passe par le shell), la requête doit être entre guillemets.
+  const cmd = process.platform === 'win32' ? `"${sql}"` : sql;
+  const raw = execFileSync(npx, ['wrangler', 'd1', 'execute', 'pokecollec', '--remote', '--json', '--command', cmd],
     { cwd: workerDir, encoding: 'utf8', maxBuffer: 1024 * 1024 * 1024, shell: process.platform === 'win32' });
   return JSON.parse(raw.slice(raw.indexOf('[')))[0].results;
 }
