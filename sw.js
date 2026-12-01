@@ -1,10 +1,10 @@
 // Service worker : app shell hors-ligne + cache des images et réponses API.
-const VERSION = 'v29';
+const VERSION = 'v30';
 const SHELL = `shell-${VERSION}`;
 const RUNTIME = `runtime-${VERSION}`;
 const SHELL_FILES = [
   './', 'index.html', 'manifest.webmanifest', 'css/app.css',
-  'js/app.js', 'js/api.js', 'js/db.js', 'js/scanner.js', 'js/ui.js', 'js/account.js', 'js/grading.js', 'js/pregrade.js',
+  'js/app.js', 'js/api.js', 'js/db.js', 'js/scanner.js', 'js/ui.js', 'js/account.js', 'js/grading.js', 'js/pregrade.js', 'js/pregrade-cam.js',
   'icons/icon.svg', 'icons/icon-192.png', 'icons/icon-512.png',
 ];
 

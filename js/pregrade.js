@@ -5,6 +5,7 @@
 import * as db from './db.js';
 import * as scanner from './scanner.js';
 import * as account from './account.js';
+import { openGuidedCamera } from './pregrade-cam.js';
 import { $, $$, esc, money, toast, dateFr } from './ui.js';
 
 // --- Grilles de centrage ------------------------------------------------------------------
@@ -612,6 +613,7 @@ export async function render(view, uid, { aiEnabled }) {
     roi: { company: saved?.roi?.company || (['PSA', 'PCA', 'CGC', 'BGS'].includes(e.grading?.company) ? e.grading.company : 'PSA'),
       raw: saved?.roi?.raw ?? (e.price?.currency === 'EUR' ? e.price.value : null), vHi: saved?.roi?.vHi ?? null, vLo: saved?.roi?.vLo ?? null },
   };
+  const ready = (k) => (st.sides[k]?.full ? st.sides[k] : null); // face redressée et mesurée
   if (saved?.roi?.fee != null) st.costs[st.roi.company] = { fee: saved.roi.fee, ship: saved.roi.ship };
 
   view.innerHTML = `
@@ -651,8 +653,9 @@ export async function render(view, uid, { aiEnabled }) {
     const label = SIDE_LABEL[st.side].toLowerCase();
     const inputs = `
       <div class="row pg-photo-btns">
-        <label class="btn ${s ? 'small ghost' : 'primary'}">📷 ${s ? 'Reprendre' : 'Photo du ' + label}<input type="file" accept="image/*" capture="environment" hidden></label>
-        <label class="btn ${s ? 'small ghost' : 'ghost'}">🖼️ Galerie<input type="file" accept="image/*" hidden></label>
+        <button type="button" class="btn ${s ? 'small ghost' : 'primary'}" id="pgGuided">🎯 ${s ? 'Reprendre (guidé)' : 'Photo guidée du ' + label}</button>
+        <label class="btn small ghost">📷 Appareil photo<input type="file" accept="image/*" capture="environment" hidden></label>
+        <label class="btn small ghost">🖼️ Galerie<input type="file" accept="image/*" hidden></label>
       </div>`;
     const sideKey = st.side;
     const applied = () => {
@@ -677,7 +680,32 @@ export async function render(view, uid, { aiEnabled }) {
       inp.onchange = async (ev) => {
         const file = ev.target.files[0];
         if (!file) return;
-        const orig = await scanner.fileToCanvas(file, { crop: false, max: 2400 });
+        loadPhoto(st.side, await scanner.fileToCanvas(file, { crop: false, max: 2400 }));
+        drawSide(); drawCent(); drawAi(); drawGrades();
+      };
+    });
+    $('#pgGuided', box).onclick = async () => {
+      // Recto puis verso d'affilée si le verso n'est pas encore fait.
+      const sides = st.side === 'front' && !ready('back') ? ['front', 'back'] : [st.side];
+      const lastSide = await openGuidedCamera({
+        sides,
+        onCapture: (k, cnv) => { loadPhoto(k, cnv, { quiet: true }); },
+      });
+      if (lastSide) selectSide(lastSide);
+      drawSide(); drawCent(); drawAi(); drawGrades();
+      if (lastSide) toast(sides.length > 1 && lastSide === 'back' ? 'Recto et verso redressés et mesurés ✓' : 'Photo redressée et mesurée ✓', 'ok');
+    };
+  }
+
+  /** Nouvelle photo d'une face : repère la carte, la redresse et mesure le centrage. */
+  function loadPhoto(sideKey, src, { quiet = false } = {}) {
+        let orig = src;
+        if (Math.max(src.width, src.height) > 2400) {
+          const r = 2400 / Math.max(src.width, src.height);
+          orig = document.createElement('canvas');
+          orig.width = Math.round(src.width * r); orig.height = Math.round(src.height * r);
+          orig.getContext('2d').drawImage(src, 0, 0, orig.width, orig.height);
+        }
         const origK = Math.min(1, 900 / Math.max(orig.width, orig.height));
         const origWork = document.createElement('canvas');
         origWork.width = Math.round(orig.width * origK);
@@ -686,24 +714,24 @@ export async function render(view, uid, { aiEnabled }) {
         const quad = detectQuad(origWork);
         const W = origWork.width, H = origWork.height;
         const side = { orig, origWork, origK, quad: quad || [[W * 0.15, H * 0.1], [W * 0.85, H * 0.1], [W * 0.85, H * 0.9], [W * 0.15, H * 0.9]], mode: 'crop' };
-        st.sides[st.side] = side;
-        delete st.mosaics[st.side];
+        st.sides[sideKey] = side;
+        delete st.mosaics[sideKey];
         if (quad) {
           applyQuad(side);
-          st.cent[st.side] = measure(side.box);
-          toast(st.side === 'front' && !st.sides.back ? 'Recto redressé et mesuré ✓ — passe au verso.' : 'Photo redressée et mesurée ✓', 'ok');
+          st.cent[sideKey] = measure(side.box);
+          if (!quiet) toast(sideKey === 'front' && !ready('back') ? 'Recto redressé et mesuré ✓ — passe au verso.' : 'Photo redressée et mesurée ✓', 'ok');
         } else {
-          st.cent[st.side] = null;
-          toast('Carte mal repérée : place les 4 coins à la main.', 'warn');
+          st.cent[sideKey] = null;
+          toast(`${SIDE_LABEL[sideKey]} : carte mal repérée, place les 4 coins à la main.`, 'warn');
         }
-        drawSide(); drawCent(); drawAi(); drawGrades();
-      };
-    });
+  }
+  function selectSide(k) {
+    st.side = k;
+    $$('.pg-side button', view).forEach((x) => x.classList.toggle('active', x.dataset.side === k));
   }
   $$('.pg-side button', view).forEach((b) => {
     b.onclick = () => {
-      st.side = b.dataset.side;
-      $$('.pg-side button', view).forEach((x) => x.classList.toggle('active', x === b));
+      selectSide(b.dataset.side);
       drawSide();
     };
   });
@@ -721,8 +749,6 @@ export async function render(view, uid, { aiEnabled }) {
           ${st.cent.back ? '' : '<span class="muted">(verso non mesuré)</span>'}</p>` : '';
     $('#pgCent', view).innerHTML = row('front') + row('back') + caps;
   }
-
-  const ready = (k) => (st.sides[k]?.full ? st.sides[k] : null); // face redressée et mesurée
 
   // --- IA ---
   function drawAi() {

@@ -33,7 +33,7 @@ export async function playVideo(video) {
   }
 }
 
-export async function startCamera(video) {
+export async function startCamera(video, { width = 1920, height = 1080 } = {}) {
   if (!navigator.mediaDevices?.getUserMedia) throw new Error('Caméra indisponible (HTTPS requis).');
   lastCameraError = '';
   // Flux déjà actif sur cette vidéo : il suffit de relancer la lecture.
@@ -54,7 +54,7 @@ export async function startCamera(video) {
   try {
     stream = await navigator.mediaDevices.getUserMedia({
       audio: false,
-      video: { facingMode: { ideal: 'environment' }, width: { ideal: 1920 }, height: { ideal: 1080 } },
+      video: { facingMode: { ideal: 'environment' }, width: { ideal: width }, height: { ideal: height } },
     });
   } catch (err) {
     lastCameraError = `${err.name} ${err.message}`;
