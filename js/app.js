@@ -167,7 +167,9 @@ function flash() {
 const aiEnabled = () => account.isLoggedIn();
 
 // Dernière photo analysée : sert de miniature si la carte est ajoutée manuellement.
-let lastScan = { thumb: null, setCode: '' };
+let lastScan = { thumb: null, setCode: '', at: 0 };
+/** Photo du dernier scan, si récent (sert d'image quand la base n'en a pas). */
+const recentScanThumb = () => (lastScan.thumb && Date.now() - lastScan.at < 15 * 60000 ? lastScan.thumb : null);
 function thumbnail(canvas, width = 320) {
   const k = width / canvas.width;
   const c = document.createElement('canvas');
@@ -215,7 +217,7 @@ async function analyse(canvas) {
       toast(`Lecture impossible : ${err.message}`, 'warn');
     }
   }
-  lastScan = { thumb: thumbnail(canvas), setCode: r.setCode || '' };
+  lastScan = { thumb: thumbnail(canvas), setCode: r.setCode || '', at: Date.now() };
   const lang = forcedLang || r.lang || settings.cardLang;
   const langNote = r.lang
     ? (forcedLang && forcedLang !== r.lang
@@ -425,7 +427,10 @@ async function showCard(lang, id) {
 
   body.innerHTML = `
     <div class="detail">
-      <img class="detail-img" src="${api.img(card.image, 'high')}" alt="${esc(card.name)}">
+      <div class="detail-media">
+        <img class="detail-img" src="${card.image ? api.img(card.image, 'high') : recentScanThumb() || 'icons/icon.svg'}" alt="${esc(card.name)}">
+        ${card.image ? '' : `<p class="muted small">Pas d'image dans la base${recentScanThumb() ? ' : ta photo sera utilisée' : ''}.</p>`}
+      </div>
       <div class="detail-info">
         <h2>${esc(card.name)}</h2>
         <p class="muted">${esc(card.set?.name)} · n° ${esc(card.localId)}${total ? '/' + total : ''}
@@ -581,7 +586,8 @@ function entryFromCard(card, lang, { variant, condition, qty, buyPrice }) {
     setName: card.set?.name ?? '',
     localId: card.localId,
     total: card.set?.cardCount?.official ?? null,
-    image: card.image ?? null,
+    image: card.image ?? recentScanThumb() ?? null,
+    ownPhoto: !card.image && !!recentScanThumb(),
     rarity: card.rarity ?? '',
     variant, condition, qty, buyPrice,
     price: api.priceOf(card, variant),
@@ -891,7 +897,13 @@ async function showEntry(uid) {
   const gain = e.price && e.buyPrice != null && e.price.currency === 'EUR' ? (e.price.value - e.buyPrice) * e.qty : null;
   const body = openSheet(`
     <div class="detail">
-      <img class="detail-img" src="${api.img(e.image, 'high')}" alt="${esc(e.name)}">
+      <div class="detail-media">
+        <img class="detail-img" id="entryImg" src="${e.ownPhoto || e.custom ? api.img(e.image) : api.img(e.image, 'high')}" alt="${esc(e.name)}">
+        <div class="links">
+          <label class="btn small ghost">📷 ${e.image ? 'Changer la photo' : 'Ajouter une photo'}<input type="file" accept="image/*" hidden id="photoInput"></label>
+          ${e.ownPhoto && !e.custom ? '<button type="button" class="btn small ghost" id="officialImg">Image officielle</button>' : ''}
+        </div>
+      </div>
       <div class="detail-info">
         <h2>${esc(e.name)}</h2>
         <p class="muted">${esc(e.setName)} · n° ${esc(numLabel(e))}${e.gem ? ' · ' + esc(e.rarity) : ''}</p>
@@ -944,6 +956,27 @@ async function showEntry(uid) {
     renderCollection();
   };
   if (!e.custom) $('#openCard', body).onclick = () => showCard(e.lang, e.cardId);
+
+  // Photo perso : pour les cartes sans image dans la base (ex. japonaises) ou ajoutées à la main.
+  $('#photoInput', body).onchange = async (ev) => {
+    const file = ev.target.files[0];
+    if (!file) return;
+    e.image = thumbnail(await scanner.fileToCanvas(file));
+    e.ownPhoto = true;
+    await account.saveEntry(e);
+    toast('Photo enregistrée ✓', 'ok');
+    showEntry(uid);
+    if (currentRoute() === 'collection') renderCollection();
+  };
+  $('#officialImg', body)?.addEventListener('click', async () => {
+    const card = await api.getCard(e.lang, e.cardId).catch(() => null);
+    if (!card?.image) return toast('La base n\'a pas d\'image officielle pour cette carte.', 'warn');
+    e.image = card.image;
+    e.ownPhoto = false;
+    await account.saveEntry(e);
+    showEntry(uid);
+    if (currentRoute() === 'collection') renderCollection();
+  });
   $('#delBtn', body).onclick = async () => {
     if (!confirm(`Retirer ${e.name} de la collection ?`)) return;
     await account.removeEntry(uid);

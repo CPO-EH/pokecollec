@@ -217,7 +217,10 @@ legend { font-size: 0.8rem; color: var(--muted); margin-bottom: 6px; }
 @keyframes fade { from { opacity: 0; } }
 
 .detail { display: flex; gap: 16px; align-items: flex-start; }
-.detail-img { width: 42%; max-width: 260px; border-radius: 12px; box-shadow: 0 10px 30px rgba(0, 0, 0, .5); }
+.detail-media { width: 42%; max-width: 260px; flex: 0 0 auto; display: flex; flex-direction: column; gap: 4px; }
+.detail-media p { margin: 0; text-align: center; }
+.detail-media .links { justify-content: center; margin: 6px 0 0; }
+.detail-img { width: 100%; border-radius: 12px; box-shadow: 0 10px 30px rgba(0, 0, 0, .5); }
 .detail-info { flex: 1; min-width: 0; }
 .tags { margin: 8px 0; }
 .owned { background: color-mix(in srgb, var(--ok) 14%, transparent); color: var(--ok); padding: 8px 10px; border-radius: 10px; font-size: 0.85rem; }
@@ -295,7 +298,7 @@ code { background: var(--surface-2); padding: 1px 5px; border-radius: 5px; font-
 
 @media (max-width: 420px) {
   .detail { flex-direction: column; align-items: center; }
-  .detail-img { width: 70%; }
+  .detail-media { width: 70%; }
   .detail-info { width: 100%; }
   .search-bar { grid-template-columns: 1fr auto; }
   .search-bar .btn { grid-column: 1 / -1; }
