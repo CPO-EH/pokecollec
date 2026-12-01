@@ -289,7 +289,10 @@ async function analyse(canvas) {
           <label>N°<input class="input" name="number" value="${esc(r.number)}" inputmode="numeric" placeholder="25"></label>
           <label>/ Total<input class="input" name="total" value="${esc(r.total)}" inputmode="numeric" placeholder="165"></label>
         </div>
-        <label>Langue<select class="input" name="lang">${langOptions(lang)}</select></label>
+        <div class="row">
+          <label>Langue<select class="input" name="lang">${langOptions(lang)}</select></label>
+          <label>Code extension<input class="input" name="setCode" value="${esc(r.setCode || '')}" placeholder="ex. SV4a" autocomplete="off"></label>
+        </div>
         <button class="btn primary">Identifier</button>
       </form>
     </div>
@@ -297,7 +300,7 @@ async function analyse(canvas) {
     <div id="candidates"></div>`;
 
   const form = $('#idForm');
-  form.onsubmit = (e) => { e.preventDefault(); runIdentify({ ...Object.fromEntries(new FormData(form)), altName: r.altName, setCode: r.setCode }); };
+  form.onsubmit = (e) => { e.preventDefault(); runIdentify({ altName: r.altName, ...Object.fromEntries(new FormData(form)) }); };
   if (r.name || r.number) runIdentify({ name: r.name, number: r.number, total: r.total, lang, altName: r.altName, setCode: r.setCode });
   else {
     const box = $('#candidates');
@@ -311,12 +314,27 @@ async function runIdentify(q) {
   box.innerHTML = `<div class="loader">Recherche de la carte…</div>`;
   try {
     let list = await api.identify(q);
+    const setInfo = list.setInfo;
     // Rien dans la langue de la carte : on cherche via le nom anglais donné par l'IA,
-    // puis on récupère ces cartes dans la langue voulue (les identifiants sont communs).
-    if (!list.length && q.altName && q.lang !== 'en') {
-      const en = await api.identify({ ...q, lang: 'en', name: q.altName });
+    // puis on récupère ces cartes dans la langue voulue (identifiants communs, sauf japonais/chinois).
+    const sharedIds = !['ja', 'zh-cn', 'zh-tw'].includes(q.lang);
+    if (!list.length && q.altName && q.lang !== 'en' && sharedIds) {
+      const en = await api.identify({ ...q, lang: 'en', name: q.altName, setCode: '' });
       const local = await Promise.all(en.slice(0, 8).map((c) => api.getCard(q.lang, c.id).catch(() => null)));
       list = local.filter(Boolean);
+    }
+    if (setInfo) {
+      // Extension reconnue (code imprimé) mais carte absente de la base : ajout manuel pré-rempli.
+      const s = setInfo.set;
+      const mq = { ...q, setCode: `${s.name} (${s.id})`, total: q.total || s.cardCount?.official || '' };
+      box.innerHTML = `<p class="empty">${setInfo.empty
+        ? `L'extension <b>${esc(s.name)}</b> (${esc(s.id)}) est connue, mais la base TCGdex n'a pas encore ses cartes dans cette langue.`
+        : `La carte n° ${esc(q.number || '?')} n'a pas été trouvée dans <b>${esc(s.name)}</b> (${esc(s.id)}) : vérifiez le numéro.`}
+        <br>Ajoutez-la manuellement : nom, numéro, extension et photo sont pré-remplis.</p>${manualButton(true)}
+        ${list.length ? `<p class="muted small">Cartes du même nom dans d'autres extensions (pour comparer) :</p>${await cardGrid(list.slice(0, 12), q.lang)}` : ''}`;
+      bindGrid(box, q.lang);
+      bindManual(box, mq);
+      return;
     }
     if (!list.length) {
       box.innerHTML = `<p class="empty">Aucune carte trouvée pour « ${esc(q.name)} ${esc(q.number)}${q.total ? '/' + esc(q.total) : ''} ».<br>

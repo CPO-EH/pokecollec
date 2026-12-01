@@ -78,7 +78,8 @@ export function img(base, quality = 'low') {
 // --- Identification d'une carte à partir du texte reconnu -----------------
 
 export function normalize(s) {
-  return (s || '').normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase().replace(/[^a-z0-9぀-ヿ一-龯]/g, '');
+  // NFKC d'abord : « ＶＭＡＸ » (pleine chasse, fréquent en japonais) → « VMAX ».
+  return (s || '').normalize('NFKC').normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase().replace(/[^a-z0-9぀-ヿ一-龯]/g, '');
 }
 
 function similarity(a, b) {
@@ -119,27 +120,56 @@ const sameNumber = (localId, n) => parseInt(localId, 10) === n || String(localId
  * Retrouve les cartes candidates à partir du nom, du numéro et du total de l'extension.
  * Exemple : { lang: 'fr', name: 'Fouinar', number: '136', total: '189' }
  */
-export async function identify({ lang, name, number, total }) {
+export async function identify({ lang, name, number, total, setCode }) {
+  // Japonais / chinois : pas d'espaces dans les noms (« リザードンVMAX »), caractères pleine chasse normalisés.
+  const cjk = lang === 'ja' || lang.startsWith('zh');
+  name = String(name ?? '').normalize('NFKC').trim();
+  if (cjk) name = name.replace(/\s+/g, '');
   // Numéro classique (« 77 ») ou code promo (« SWSH050 », « SVP085 »).
-  const raw = String(number ?? '').trim();
+  const raw = String(number ?? '').normalize('NFKC').trim().replace(/^#/, '');
   const n = /^\d+$/.test(raw) ? parseInt(raw, 10) : null;
   const numOk = (c) => (n != null ? sameNumber(c.localId, n) : String(c.localId).toLowerCase() === raw.toLowerCase());
-  const t = total ? parseInt(total, 10) : null;
+  const t = total ? parseInt(String(total).normalize('NFKC'), 10) : null;
   const allSets = await getSets(lang);
-  let sets = t ? allSets.filter((s) => s.cardCount?.official === t || s.cardCount?.total === t) : [];
+
+  // 0) Code d'extension imprimé (« SV4a », « S12a », « SM12a ») : en japonais c'est l'identifiant TCGdex.
+  // On retire la marque de régulation éventuellement lue avec (« D S4a », « sm12a B »).
+  const code = String(setCode ?? '').normalize('NFKC').trim()
+    .replace(/^[A-I]\s+(?=\S{2,})/, '').replace(/\s+[A-I]$/, '').replace(/\s+/g, '').toLowerCase();
+  const codeSet = code ? allSets.find((s) => s.id.toLowerCase() === code) : null;
+  let setInfo = null;
+  if (codeSet) {
+    if (raw) {
+      const ids = [...new Set([raw, n != null ? String(n).padStart(3, '0') : null, n != null ? String(n) : null].filter(Boolean))];
+      for (const lid of ids) {
+        const card = await getCard(lang, `${codeSet.id}-${lid}`).catch(() => null);
+        if (card) return [card];
+      }
+    }
+    const detail = await getSet(lang, codeSet.id).catch(() => null);
+    setInfo = { set: codeSet, empty: !detail?.cards?.length };
+  }
+
+  let sets = codeSet ? [codeSet] : t ? allSets.filter((s) => s.cardCount?.official === t || s.cardCount?.total === t) : [];
   // Total mal lu (ex. « 19 » au lieu de « 191 ») : on élargit aux totaux qui commencent pareil.
-  if (t && t < 100) sets = sets.concat(allSets.filter((s) => s.cardCount?.official >= 100 && String(s.cardCount.official).startsWith(String(t))));
+  if (!codeSet && t && t < 100) sets = sets.concat(allSets.filter((s) => s.cardCount?.official >= 100 && String(s.cardCount.official).startsWith(String(t))));
   const setIds = new Set(sets.map((s) => s.id));
   let results = [];
 
   // 1) Recherche par nom (nom complet, mots les plus longs, puis sans la dernière lettre souvent mal lue),
   //    avec les deux formes d'apostrophe (la base écrit « Feunard d’Alola »).
   const tries = [];
-  if (name && name.trim().length >= 3) {
-    const full = name.trim();
-    const words = full.split(/\s+/).filter((w) => w.length >= 4).sort((a, b) => b.length - a.length).slice(0, 2);
-    tries.push(full, ...words.filter((w) => w !== full));
-    words.filter((w) => w.length >= 5).forEach((w) => tries.push(w.slice(0, -1)));
+  if (name && name.length >= (cjk ? 2 : 3)) {
+    const full = name;
+    tries.push(full);
+    // Sans le suffixe (« リザードンVMAX » → « リザードン ») : la base écrit parfois le suffixe autrement.
+    const base = full.replace(/[\s-]*(ex|EX|GX|VMAX|VSTAR|V-UNION|V|BREAK|LV\.X|☆|δ)$/u, '');
+    if (!cjk) {
+      const words = full.split(/\s+/).filter((w) => w.length >= 4).sort((a, b) => b.length - a.length).slice(0, 2);
+      tries.push(...words.filter((w) => w !== full));
+      words.filter((w) => w.length >= 5).forEach((w) => tries.push(w.slice(0, -1)));
+    }
+    if (base !== full && base.length >= 2) tries.push(base);
   }
   const variants = tries.flatMap((q) => [q, q.replace(/'/g, '’'), q.replace(/’/g, "'")]);
   let named = []; // cartes portant ce nom (sans tenir compte du numéro)
@@ -174,7 +204,11 @@ export async function identify({ lang, name, number, total }) {
   const score = (c) => (name ? similarity(c.name, name) : 0) +
     (raw && numOk(c) ? 0.3 : 0) + (setIds.has(setIdOf(c.id)) ? 0.2 : 0) + eraRank(setIdOf(c.id)) / 1000;
   results.sort((a, b) => score(b) - score(a));
-  return results.slice(0, 40);
+  const out = results.slice(0, 40);
+  // L'extension est connue mais la carte n'y est pas (beaucoup d'extensions japonaises sont vides dans TCGdex) :
+  // les résultats ne sont alors que des cartes approchantes d'autres extensions.
+  if (setInfo && !out.some((c) => setIdOf(c.id) === setInfo.set.id)) out.setInfo = setInfo;
+  return out;
 }
 
 // --- Cotes -----------------------------------------------------------------
