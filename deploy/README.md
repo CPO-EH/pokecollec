@@ -39,7 +39,19 @@ nano pokecollec.env   # APP_URL, DATABASE_URL, S3_*, SMTP_URL, ANTHROPIC_API_KEY
 sinon un bucket Cloudflare R2 / OVH / Scaleway fonctionne tel quel (`S3_PATH_STYLE=0` pour R2).
 Pour démarrer sur un seul serveur sans S3 : `STORAGE_DRIVER=fs` (photos dans le volume `pokecollec-data`).
 
-**Emails.** Sans `SMTP_URL`, les liens sont seulement écrits dans les logs (pratique pour tester, pas pour la prod).
+**Emails (Mailjet).**
+1. Mailjet → *Expéditeurs et domaines* : ajoute ton domaine et publie chez ton registrar/Cloudflare les enregistrements
+   **SPF** (TXT `v=spf1 include:spf.mailjet.com ~all`, à fusionner avec un SPF existant) et **DKIM** (TXT fourni par Mailjet),
+   puis attends que Mailjet les affiche comme validés. Ajoute aussi un **DMARC** (`_dmarc` TXT `v=DMARC1; p=none`) pour
+   éviter les spams chez Gmail/Outlook.
+2. Mailjet → *Paramètres du compte → Clés API* : `SMTP_URL=smtp://CLE_API:CLE_SECRETE@in-v3.mailjet.com:587`.
+3. `MAIL_FROM` avec une adresse de ce domaine (ex. `PokeCollec <no-reply@ton-domaine.fr>`).
+4. Test : crée un compte avec ton adresse ; le lien de confirmation doit arriver en moins d'une minute. En cas d'échec,
+   l'erreur est dans `docker compose logs` et l'envoi apparaît (ou non) dans Mailjet → *Statistiques*.
+
+Sans `SMTP_URL`, les liens sont seulement écrits dans les logs (pratique pour tester, pas pour la prod).
+L'offre gratuite de Mailjet couvre 200 emails par jour (6 000 par mois) : suffisant au démarrage, à surveiller si les
+inscriptions décollent.
 
 ## 3. Lancer
 

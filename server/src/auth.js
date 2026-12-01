@@ -82,7 +82,13 @@ async function consumeToken(token, kind) {
 
 async function sendVerification(user, email) {
   const token = await issueToken(user.id, 'verify', VERIFY_HOURS, email);
-  await mail.sendVerify(email, user.username, `${config.appUrl}/#/verify/${token}`);
+  try {
+    await mail.sendVerify(email, user.username, `${config.appUrl}/#/verify/${token}`);
+  } catch (err) {
+    // Le compte existe déjà : la personne pourra redemander le lien (« Renvoyer le lien » à la connexion).
+    console.error('[mail] envoi impossible', err.message);
+    throw new HttpError(502, 'mail', 'L’email de confirmation n’a pas pu partir. Réessaie dans quelques minutes avec « Se connecter » puis « Renvoyer le lien ».');
+  }
 }
 
 // --- Inscription ---------------------------------------------------------------------------
@@ -222,7 +228,10 @@ export async function forgotPassword(req, { email }) {
   // Même réponse que l'adresse existe ou non (on ne révèle pas qui a un compte).
   if (user && (await throttle(`forgot:u${user.id}`, 3, 3600))) {
     const token = await issueToken(user.id, 'reset', RESET_HOURS);
-    await mail.sendReset(email, user.username, `${config.appUrl}/#/reset/${token}`);
+    await mail.sendReset(email, user.username, `${config.appUrl}/#/reset/${token}`).catch((err) => {
+      console.error('[mail] envoi impossible', err.message);
+      throw new HttpError(502, 'mail', 'L’email n’a pas pu partir. Réessaie dans quelques minutes.');
+    });
   }
   return { ok: true };
 }
