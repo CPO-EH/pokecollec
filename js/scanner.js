@@ -83,6 +83,15 @@ export async function setTorch(on) {
   return true;
 }
 
+/** Capture toute l'image de la caméra (pour un slab, plus grand que le cadre d'une carte). */
+export function captureFull(video) {
+  const canvas = document.createElement('canvas');
+  canvas.width = video.videoWidth;
+  canvas.height = video.videoHeight;
+  canvas.getContext('2d').drawImage(video, 0, 0);
+  return canvas;
+}
+
 /** Capture la zone du cadre (élément `frame` superposé à la vidéo) dans un canvas. */
 export function captureFrame(video, frame) {
   const vr = video.getBoundingClientRect();
@@ -104,7 +113,7 @@ export function captureFrame(video, frame) {
 }
 
 /** Charge une photo importée ; si elle est plus large qu'une carte, on garde la zone centrale. */
-export async function fileToCanvas(file) {
+export async function fileToCanvas(file, { crop = true } = {}) {
   const bmp = await createImageBitmap(file, { imageOrientation: 'from-image' }).catch(async () => {
     const im = new Image();
     im.src = URL.createObjectURL(file);
@@ -113,8 +122,8 @@ export async function fileToCanvas(file) {
   });
   const w = bmp.width, h = bmp.height;
   let sw = w, sh = h;
-  if (w / h > CARD_RATIO * 1.25) sw = h * CARD_RATIO;
-  else if (w / h < CARD_RATIO / 1.25) sh = w / CARD_RATIO;
+  if (crop && w / h > CARD_RATIO * 1.25) sw = h * CARD_RATIO;
+  else if (crop && w / h < CARD_RATIO / 1.25) sh = w / CARD_RATIO;
   const canvas = document.createElement('canvas');
   const max = 1600;
   const k = Math.min(1, max / Math.max(sw, sh));
@@ -162,6 +171,64 @@ function toJpegBase64(src, max = 1000, quality = 0.85) {
   c.height = Math.round(src.height * k);
   c.getContext('2d').drawImage(src, 0, 0, c.width, c.height);
   return c.toDataURL('image/jpeg', quality).split(',')[1];
+}
+
+// --- QR code des slabs (mène à la page du certificat) --------------------------------------
+
+const JSQR_URL = 'https://cdn.jsdelivr.net/npm/jsqr@1.4.0/dist/jsQR.js';
+let jsqrPromise = null;
+
+function loadJsQR() {
+  if (window.jsQR) return Promise.resolve(window.jsQR);
+  jsqrPromise ??= new Promise((resolve, reject) => {
+    const s = document.createElement('script');
+    s.src = JSQR_URL;
+    s.onload = () => resolve(window.jsQR);
+    s.onerror = () => { jsqrPromise = null; reject(new Error('Lecteur de QR code indisponible (connexion ?)')); };
+    document.head.append(s);
+  });
+  return jsqrPromise;
+}
+
+/**
+ * Cherche un QR code dans l'image (entière, puis par moitiés agrandies : le QR est souvent petit
+ * sur l'étiquette). Renvoie le texte du QR code, ou null.
+ */
+export async function decodeQR(src) {
+  const jsQR = await loadJsQR();
+  const tryRegion = (x0, y0, x1, y1, maxSide) => {
+    const sw = src.width * (x1 - x0), sh = src.height * (y1 - y0);
+    const k = Math.min(1, maxSide / Math.max(sw, sh)) || 1;
+    const c = document.createElement('canvas');
+    c.width = Math.max(1, Math.round(sw * k));
+    c.height = Math.max(1, Math.round(sh * k));
+    const ctx = c.getContext('2d', { willReadFrequently: true });
+    ctx.drawImage(src, src.width * x0, src.height * y0, sw, sh, 0, 0, c.width, c.height);
+    const img = ctx.getImageData(0, 0, c.width, c.height);
+    return jsQR(img.data, img.width, img.height, { inversionAttempts: 'attemptBoth' })?.data || null;
+  };
+  const regions = [
+    [0, 0, 1, 1, 1000],
+    [0, 0, 1, 0.4, 1400], // haut (étiquette)
+    [0, 0.6, 1, 1, 1400], // bas (verso)
+    [0, 0, 0.6, 0.5, 1400], [0.4, 0, 1, 0.5, 1400],
+    [0, 0.5, 0.6, 1, 1400], [0.4, 0.5, 1, 1, 1400],
+  ];
+  for (const r of regions) {
+    const text = tryRegion(...r);
+    if (text) return text.trim();
+  }
+  return null;
+}
+
+/** Garde uniquement un lien web (http/https) d'un QR code. */
+export function qrLink(text) {
+  try {
+    const u = new URL(text);
+    return /^https?:$/.test(u.protocol) ? u.href : null;
+  } catch {
+    return null;
+  }
 }
 
 /**

@@ -32,6 +32,12 @@ export function gradeLabel(g, { withMention = false } = {}) {
 
 /** Lien de vérification du certificat : { url, direct } ou null. */
 export function certLink(g) {
+  // Le QR code du slab mène directement au certificat : prioritaire.
+  if (g?.qrUrl) {
+    let host = '';
+    try { host = new URL(g.qrUrl).hostname.replace(/^www\./, ''); } catch { /* lien invalide */ }
+    return { url: g.qrUrl, direct: true, host, fromQr: true };
+  }
   if (!g?.company) return null;
   const c = COMPANIES[g.company];
   if (!c) return null;

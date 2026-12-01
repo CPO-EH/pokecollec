@@ -153,7 +153,8 @@ function renderScan() {
       tapToStart();
       return toast('Caméra non active — touchez la zone caméra ou utilisez l\'appareil photo.', 'warn');
     }
-    const canvas = scanner.captureFrame(video, $('.frame', view));
+    // Slab : on garde toute l'image (le boîtier et son étiquette dépassent le cadre d'une carte).
+    const canvas = scanMode === 'slab' ? scanner.captureFull(video) : scanner.captureFrame(video, $('.frame', view));
     flash();
     analyse(canvas);
   };
@@ -161,7 +162,7 @@ function renderScan() {
     input.onchange = async (e) => {
       const file = e.target.files[0];
       if (!file) return;
-      analyse(await scanner.fileToCanvas(file));
+      analyse(await scanner.fileToCanvas(file, { crop: scanMode !== 'slab' }));
       e.target.value = '';
     };
   });
@@ -219,6 +220,7 @@ async function analyse(canvas) {
   if (scanMode === 'slab') {
     // Carte gradée : l'IA lit l'étiquette (société, note, certificat) et la carte.
     pendingGrading = { slabFront: thumbnail(canvas, 360), at: Date.now() };
+    const qrPromise = scanner.decodeQR(canvas).then(scanner.qrLink).catch(() => null);
     if (aiEnabled()) {
       bar.style.width = '40%';
       status.textContent = 'Lecture de l\'étiquette par l\'IA…';
@@ -244,6 +246,8 @@ async function analyse(canvas) {
         toast(`Étiquette illisible (${err.message}) — lecture de la carte`, 'warn');
       }
     }
+    const qr = await qrPromise;
+    if (qr) pendingGrading.qrUrl = qr;
   }
   if (!r && aiEnabled()) {
     bar.style.width = '40%';
@@ -278,7 +282,7 @@ async function analyse(canvas) {
     <div class="card-panel scan-panel">
       <img class="shot" src="${canvas.toDataURL('image/jpeg', 0.8)}" alt="Capture">
       <form class="grow form" id="idForm">
-        ${pendingGrading ? `<div><span class="badge ok">🏅 ${pendingGrading.company ? esc(grading.gradeLabel(pendingGrading, { withMention: true })) : 'Carte gradée'}${pendingGrading.cert ? ` · cert. ${esc(pendingGrading.cert)}` : ''}</span></div>` : ''}
+        ${pendingGrading ? `<div><span class="badge ok">🏅 ${pendingGrading.company ? esc(grading.gradeLabel(pendingGrading, { withMention: true })) : 'Carte gradée'}${pendingGrading.cert ? ` · cert. ${esc(pendingGrading.cert)}` : ''}</span>${pendingGrading.qrUrl ? '<span class="badge ok">QR code lu ✓</span>' : ''}</div>` : ''}
         <div>${r.source === 'ia' ? `<span class="badge ok">✨ Lu par l'IA${r.confidence === 'low' ? ' (incertain)' : ''}${r.ai?.limit ? ` · ${r.ai.used}/${r.ai.limit} aujourd'hui` : ''}</span>` : `<span class="badge">Lecture classique (OCR)${aiEnabled() ? '' : ' · connectez-vous pour l\'IA'}</span>`}${langNote}</div>
         <label>Nom<input class="input" name="name" value="${esc(r.name)}" placeholder="ex. Pikachu" autocomplete="off"></label>
         <div class="row">
@@ -532,7 +536,7 @@ async function showCard(lang, id) {
     e.preventDefault();
     const f = Object.fromEntries(new FormData(form));
     const all = await db.getAll();
-    const g = grading.readForm(form, recentGrading() ? { slabFront: pendingGrading.slabFront } : null);
+    const g = grading.readForm(form, recentGrading() ? { slabFront: pendingGrading.slabFront, qrUrl: pendingGrading.qrUrl } : null);
     // Une carte gradée est unique (son propre certificat) : jamais fusionnée avec un autre exemplaire.
     const same = g ? null : all.find((x) => x.cardId === card.id && x.lang === lang && x.variant === f.variant && x.condition === f.condition && !x.grading);
     const qty = Math.max(1, parseInt(f.qty, 10) || 1);
@@ -582,7 +586,8 @@ function slabBoxHtml(e) {
   return `<div class="slab-box">
     ${photos.length ? `<div class="slab-photos">${photos.map((k) => `<img src="${g[k]}" alt="Slab ${k === 'slabFront' ? 'recto' : 'verso'}">`).join('')}</div>` : ''}
     <div class="links">
-      ${link ? `<a class="btn small ${link.direct ? 'primary' : 'ghost'}" target="_blank" rel="noopener" href="${link.url}">✔ Vérifier le certificat${link.direct ? '' : ' (saisir le n°)'} ↗</a>` : ''}
+      ${link ? `<a class="btn small ${link.direct ? 'primary' : 'ghost'}" target="_blank" rel="noopener" href="${esc(link.url)}">✔ Vérifier le certificat${link.fromQr ? ` sur ${esc(link.host)} (QR)` : link.direct ? '' : ' (saisir le n°)'} ↗</a>` : ''}
+      <label class="btn small ghost">🔳 ${g.qrUrl ? 'Relire' : 'Photo du'} QR code<input type="file" accept="image/*" hidden data-qr></label>
       <label class="btn small ghost">📷 Slab recto<input type="file" accept="image/*" hidden data-slab="slabFront"></label>
       <label class="btn small ghost">📷 Slab verso<input type="file" accept="image/*" hidden data-slab="slabBack"></label>
     </div>
@@ -1050,6 +1055,7 @@ async function showEntry(uid) {
   const form = $('#editForm', body);
   grading.bindForm(form);
   let slabFromAi = null;
+  let qrFromAi = null;
 
   // Lecture de l'étiquette par l'IA : remplit les champs de gradation.
   $('#slabAiInput', body).onchange = async (ev) => {
@@ -1059,10 +1065,11 @@ async function showEntry(uid) {
     const label = ev.target.closest('label');
     label.classList.add('busy');
     try {
-      const canvas = await scanner.fileToCanvas(file);
+      const canvas = await scanner.fileToCanvas(file, { crop: false });
       const d = await scanner.recognizeSlab(canvas);
       const g = grading.fromSlab(d.slab);
       slabFromAi = thumbnail(canvas, 360);
+      qrFromAi = scanner.qrLink(await scanner.decodeQR(canvas).catch(() => null));
       form.graded.checked = true;
       $('.grade-fields', form).hidden = false;
       form.gCompany.value = g.company;
@@ -1080,16 +1087,33 @@ async function showEntry(uid) {
     ev.target.value = '';
   };
 
-  // Photos du slab (recto / verso), enregistrées tout de suite.
+  // Photos du slab (recto / verso), enregistrées tout de suite ; on y cherche aussi le QR code.
   $$('[data-slab]', body).forEach((input) => {
     input.onchange = async (ev) => {
       const file = ev.target.files[0];
       if (!file || !e.grading) return;
-      e.grading[input.dataset.slab] = thumbnail(await scanner.fileToCanvas(file), 360);
+      const canvas = await scanner.fileToCanvas(file, { crop: false });
+      e.grading[input.dataset.slab] = thumbnail(canvas, 360);
+      const qr = !e.grading.qrUrl && scanner.qrLink(await scanner.decodeQR(canvas).catch(() => null));
+      if (qr) e.grading.qrUrl = qr;
       await account.saveEntry(e);
-      toast('Photo du slab enregistrée ✓', 'ok');
+      toast(qr ? 'Photo enregistrée et QR code lu ✓' : 'Photo du slab enregistrée ✓', 'ok');
       showEntry(uid);
     };
+  });
+
+  // Photo du QR code seul (plus fiable : bien net, en gros plan).
+  $('[data-qr]', body)?.addEventListener('change', async (ev) => {
+    const file = ev.target.files[0];
+    if (!file || !e.grading) return;
+    const text = await scanner.decodeQR(await scanner.fileToCanvas(file, { crop: false })).catch((err) => { toast(err.message, 'warn'); return null; });
+    const url = scanner.qrLink(text);
+    if (!text) return toast('Aucun QR code trouvé : reprends-le de plus près, bien net.', 'warn');
+    if (!url) return toast(`QR code lu mais ce n'est pas un lien : « ${text.slice(0, 40)} »`, 'warn');
+    e.grading.qrUrl = url;
+    await account.saveEntry(e);
+    toast('QR code enregistré ✓', 'ok');
+    showEntry(uid);
   });
 
   form.onsubmit = async (ev) => {
@@ -1106,6 +1130,7 @@ async function showEntry(uid) {
     const wasEstimate = e.grading?.value != null;
     e.grading = grading.readForm(form, e.grading);
     if (slabFromAi) e.grading = e.grading ? { ...e.grading, slabFront: e.grading.slabFront || slabFromAi } : null;
+    if (qrFromAi && e.grading && !e.grading.qrUrl) e.grading.qrUrl = qrFromAi;
     if (!e.custom) {
       if (e.grading?.value != null) {
         e.price = entryPrice(null, e.variant, e.grading);
