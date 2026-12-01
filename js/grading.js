@@ -15,6 +15,7 @@ export const COMPANIES = {
   TAG: { label: 'TAG', cert: (n) => `https://my.taggrading.com/card/${encodeURIComponent(n)}` },
   ACE: { label: 'ACE', cert: (n) => `https://acegrading.com/cert/${encodeURIComponent(n)}` },
   AGS: { label: 'AGS', cert: (n) => `https://agscard.com/card/${encodeURIComponent(n)}` },
+  NXR: { label: 'NXR', lookup: '' },
   'Collect Aura': { label: 'Collect Aura', cert: (n) => `https://www.collectaura.com/pages/cardsteps-view-card?serialnumber=${encodeURIComponent(n)}` },
   other: { label: 'Autre', lookup: '' },
 };
@@ -52,6 +53,7 @@ export function formHtml(g = null, { full = false } = {}) {
         </select></label>
         <label>Note<input class="input" name="gGrade" list="gradeList" value="${v('grade')}" inputmode="decimal" placeholder="10"></label>
       </div>
+      <label class="other-company" ${g?.company === 'other' ? '' : 'hidden'}>Nom de la société<input class="input" name="gCompanyName" value="${v('companyName')}" placeholder="ex. MGC, Beckett…" autocomplete="off"></label>
       <datalist id="gradeList">${GRADES.map((x) => `<option value="${x}">`).join('')}</datalist>
       <div class="row">
         <label>Mention<input class="input" name="gLabel" value="${v('label')}" placeholder="GEM MT, Pristine…" autocomplete="off"></label>
@@ -74,6 +76,8 @@ export function formHtml(g = null, { full = false } = {}) {
 export function bindForm(form) {
   const box = form.querySelector('.grade-fields');
   form.graded?.addEventListener('change', () => { box.hidden = !form.graded.checked; });
+  const other = form.querySelector('.other-company');
+  form.gCompany?.addEventListener('change', () => { other.hidden = form.gCompany.value !== 'other'; });
 }
 
 /** Lit les champs ; renvoie null si la carte n'est pas gradée. Conserve les photos existantes. */
@@ -86,6 +90,7 @@ export function readForm(form, previous = null) {
   return {
     ...(previous || {}),
     company: f.gCompany,
+    companyName: f.gCompany === 'other' ? (f.gCompanyName || '').trim() : '',
     grade: (f.gGrade || '').trim().replace(',', '.'),
     label: (f.gLabel || '').trim(),
     cert: (f.gCert || '').trim(),
@@ -102,6 +107,7 @@ export function fromSlab(s) {
   for (const k of Object.keys(SUBGRADES)) if (s.subgrades?.[k]) sub[k] = s.subgrades[k];
   return {
     company: COMPANIES[s.company] ? s.company : 'other',
+    companyName: COMPANIES[s.company] && s.company !== 'other' ? '' : (s.company_name || ''),
     grade: (s.grade || '').replace(',', '.'),
     label: s.grade_label || '',
     cert: (s.cert_number || '').replace(/\s+/g, ''),

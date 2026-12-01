@@ -1066,6 +1066,8 @@ async function showEntry(uid) {
       form.graded.checked = true;
       $('.grade-fields', form).hidden = false;
       form.gCompany.value = g.company;
+      form.gCompanyName.value = g.companyName || '';
+      $('.other-company', form).hidden = g.company !== 'other';
       form.gGrade.value = g.grade;
       form.gLabel.value = g.label;
       form.gCert.value = g.cert;

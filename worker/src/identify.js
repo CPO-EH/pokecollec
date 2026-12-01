@@ -31,7 +31,8 @@ Si un élément est illisible, laisse le champ vide et baisse la confiance plut�
 // Carte gradée (« slab ») : on lit l'étiquette de la société de gradation.
 const SlabSchema = z.object({
   is_graded_slab: z.boolean().describe('true si l\'image montre une carte Pokémon dans un boîtier de gradation avec étiquette'),
-  company: z.enum(['PSA', 'PCA', 'CGC', 'BGS', 'SGC', 'CCC', 'TAG', 'ACE', 'AGS', 'Collect Aura', 'other']).describe('Société de gradation (BGS = Beckett)'),
+  company: z.enum(['PSA', 'PCA', 'CGC', 'BGS', 'SGC', 'CCC', 'TAG', 'ACE', 'AGS', 'NXR', 'Collect Aura', 'other']).describe('Société de gradation (BGS = Beckett)'),
+  company_name: z.string().describe('Nom de la société tel qu\'imprimé sur l\'étiquette (utile si "other")'),
   grade: z.string().describe('Note principale telle qu\'imprimée, ex. "10", "9.5", "9", "8". Chaîne vide si illisible'),
   grade_label: z.string().describe('Mention imprimée avec la note, ex. "GEM MT", "MINT", "PRISTINE", "BLACK LABEL", "NM-MT". Chaîne vide sinon'),
   cert_number: z.string().describe('Numéro de certification / série imprimé sur l\'étiquette, chiffres uniquement si possible'),
@@ -49,7 +50,7 @@ const SlabSchema = z.object({
 });
 
 const SLAB_SYSTEM = `Tu lis des photos de cartes Pokémon gradées (dans un boîtier scellé, « slab ») pour une appli de collection.
-Lis l'étiquette : société (PSA, PCA, CGC, Beckett/BGS, SGC, CCC, TAG, ACE, AGS, Collect Aura…), note, mention
+Lis l'étiquette : société (PSA, PCA, CGC, Beckett/BGS, SGC, CCC, TAG, ACE, AGS, NXR, Collect Aura…), note, mention
 (GEM MT, PRISTINE, BLACK LABEL…), numéro de certification, sous-notes éventuelles, nom de la carte, extension, numéro et année.
 Pour la langue de la carte, regarde l'étiquette (JAPANESE, FRENCH, GERMAN…) et le texte de la carte.
 Recopie exactement ce qui est imprimé ; si un élément est illisible, laisse-le vide et baisse la confiance.`;
