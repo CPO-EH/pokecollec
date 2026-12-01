@@ -403,7 +403,8 @@ async function showCard(lang, id) {
       <img class="detail-img" src="${api.img(card.image, 'high')}" alt="${esc(card.name)}">
       <div class="detail-info">
         <h2>${esc(card.name)}</h2>
-        <p class="muted">${esc(card.set?.name)} · n° ${esc(card.localId)}${total ? '/' + total : ''}</p>
+        <p class="muted">${esc(card.set?.name)} · n° ${esc(card.localId)}${total ? '/' + total : ''}
+          ${card.set?.id ? `<button type="button" class="btn small ghost" id="openSet">Voir la série ›</button>` : ''}</p>
         <p class="tags">
           ${card.rarity ? `<span class="badge">${esc(card.rarity)}</span>` : ''}
           ${card.hp ? `<span class="badge">${esc(card.hp)} PV</span>` : ''}
@@ -436,6 +437,7 @@ async function showCard(lang, id) {
       <button class="btn primary">Ajouter (${api.LANGS[lang].flag} ${api.LANGS[lang].label})</button>
     </form>`;
 
+  $('#openSet', body)?.addEventListener('click', () => showSet(lang, card.set.id));
   const form = $('#addForm', body);
   const updVariantPrice = () => {
     const p = api.priceOf(card, form.variant.value);
@@ -595,7 +597,36 @@ async function doSearch(raw, lang) {
 
 // --- Collection ----------------------------------------------------------------------
 
-let colState = { q: '', sort: 'added', lang: '' };
+let colState = { q: '', sort: 'added', lang: '', type: '', group: 'none' };
+
+// Types de carte (filtres) : variante, extension promo, carte secrète, ajout manuel.
+const isPromo = (e) => /promo/i.test(e.setName || '') || /^[a-z]+p$/i.test(e.setId || '') ||
+  (/^[a-z]+\d+$/i.test(String(e.localId || '')) && !/^\d+$/.test(String(e.localId || '')));
+const isSecret = (e) => /^\d+$/.test(String(e.localId ?? '')) && e.total > 0 && parseInt(e.localId, 10) > e.total;
+const TYPES = {
+  normal: { label: 'Normale', test: (e) => e.variant === 'normal' },
+  holo: { label: 'Holo', test: (e) => e.variant === 'holo' || (e.variant !== 'reverse' && /holo/i.test(e.rarity || '')) },
+  reverse: { label: 'Reverse', test: (e) => e.variant === 'reverse' },
+  firstEdition: { label: '1re éd.', test: (e) => e.variant === 'firstEdition' },
+  promo: { label: 'Promo', test: isPromo },
+  secret: { label: 'Secrète', test: isSecret },
+  custom: { label: 'Manuelle', test: (e) => !!e.custom },
+};
+
+const valueEur = (e) => (e.price?.value || 0) * (e.price?.currency === 'USD' ? 0.92 : 1) * e.qty;
+
+function tileHtml(e) {
+  const tags = [e.variant !== 'normal' ? api.VARIANTS[e.variant] : '', isSecret(e) ? 'Secrète' : '', isPromo(e) ? 'Promo' : ''].filter(Boolean);
+  return `
+    <button class="tile" data-uid="${e.uid}">
+      <img loading="lazy" src="${api.img(e.image)}" alt="">
+      ${e.qty > 1 ? `<span class="qty">×${e.qty}</span>` : ''}
+      <span class="flag">${api.LANGS[e.lang]?.flag ?? e.lang}</span>
+      <b>${esc(e.name)}</b>
+      <small>${esc(e.setName)} · ${esc(e.localId)}${e.total ? '/' + e.total : ''}${tags.length ? ' · ' + tags.join(', ') : ''}</small>
+      <span class="price">${e.price ? money(e.price.value, e.price.currency) : '—'}</span>
+    </button>`;
+}
 
 async function renderCollection() {
   const items = await db.getAll();
@@ -603,6 +634,7 @@ async function renderCollection() {
   const totalsByCur = {};
   for (const e of items) if (e.price) totalsByCur[e.price.currency] = (totalsByCur[e.price.currency] || 0) + e.price.value * e.qty;
   const spent = sum(items, (e) => (e.buyPrice || 0) * e.qty);
+  const langsOwned = [...new Set(items.map((e) => e.lang))];
 
   view.innerHTML = `
     <section class="page">
@@ -612,48 +644,175 @@ async function renderCollection() {
         <div><small>Cartes</small><strong>${sum(items, (e) => e.qty)}</strong><small>${new Set(items.map((e) => e.cardId)).size} différentes</small></div>
         <div><small>Investi</small><strong>${money(spent, 'EUR')}</strong></div>
       </div>
-      <div class="toolbar">
-        <input class="input" id="colQ" placeholder="Filtrer…" value="${esc(colState.q)}">
-        <select class="input" id="colLang"><option value="">Toutes langues</option>${Object.entries(api.LANGS).map(([k, v]) => `<option value="${k}" ${k === colState.lang ? 'selected' : ''}>${v.flag} ${k.toUpperCase()}</option>`).join('')}</select>
-        <select class="input" id="colSort">
-          ${[['added', 'Récents'], ['value', 'Valeur'], ['name', 'Nom'], ['set', 'Extension']].map(([k, l]) => `<option value="${k}" ${k === colState.sort ? 'selected' : ''}>${l}</option>`).join('')}
-        </select>
+      <input class="input" id="colQ" placeholder="Rechercher un nom, une série, un numéro…" value="${esc(colState.q)}">
+      <div class="toolbar3">
+        <label>Langue<select class="input" id="colLang"><option value="">Toutes</option>${langsOwned.map((k) => `<option value="${k}" ${k === colState.lang ? 'selected' : ''}>${api.LANGS[k]?.flag ?? ''} ${api.LANGS[k]?.label ?? k}</option>`).join('')}</select></label>
+        <label>Regrouper<select class="input" id="colGroup">
+          ${[['none', 'Non'], ['set', 'Par série'], ['lang', 'Par langue']].map(([k, l]) => `<option value="${k}" ${k === colState.group ? 'selected' : ''}>${l}</option>`).join('')}
+        </select></label>
+        <label>Trier<select class="input" id="colSort">
+          ${[['added', 'Récents'], ['value', 'Valeur'], ['name', 'Nom'], ['set', 'Numéro']].map(([k, l]) => `<option value="${k}" ${k === colState.sort ? 'selected' : ''}>${l}</option>`).join('')}
+        </select></label>
       </div>
+      <div class="chips" id="colTypes">
+        <button class="chip ${colState.type ? '' : 'active'}" data-type="">Tous</button>
+        ${Object.entries(TYPES).map(([k, t]) => `<button class="chip ${colState.type === k ? 'active' : ''}" data-type="${k}">${t.label}</button>`).join('')}
+      </div>
+      <p class="muted small" id="colSel"></p>
       <button class="btn ghost wide" id="refreshBtn" ${items.length ? '' : 'disabled'}>↻ Actualiser les cotes</button>
       <div id="colGrid"></div>
     </section>`;
 
+  const num = (x) => parseInt(x, 10) || 0;
+  const sorter = {
+    added: (a, b) => b.addedAt.localeCompare(a.addedAt),
+    value: (a, b) => valueEur(b) - valueEur(a),
+    name: (a, b) => a.name.localeCompare(b.name, 'fr'),
+    set: (a, b) => a.setName.localeCompare(b.setName, 'fr') || num(a.localId) - num(b.localId) || String(a.localId).localeCompare(String(b.localId)),
+  };
+
   const draw = () => {
     const q = api.normalize(colState.q);
-    let list = items.filter((e) => (!colState.lang || e.lang === colState.lang) &&
-      (!q || api.normalize(`${e.name} ${e.setName} ${e.localId}`).includes(q)));
-    const val = (e) => (e.price?.value || 0) * (e.price?.currency === 'USD' ? 0.92 : 1);
-    list.sort({
-      added: (a, b) => b.addedAt.localeCompare(a.addedAt),
-      value: (a, b) => val(b) - val(a),
-      name: (a, b) => a.name.localeCompare(b.name, 'fr'),
-      set: (a, b) => a.setName.localeCompare(b.setName, 'fr') || parseInt(a.localId, 10) - parseInt(b.localId, 10),
-    }[colState.sort]);
-    $('#colGrid').innerHTML = list.length
-      ? `<div class="grid">${list.map((e) => `
-          <button class="tile" data-uid="${e.uid}">
-            <img loading="lazy" src="${api.img(e.image)}" alt="">
-            ${e.qty > 1 ? `<span class="qty">×${e.qty}</span>` : ''}
-            <span class="flag">${api.LANGS[e.lang]?.flag ?? e.lang}</span>
-            <b>${esc(e.name)}</b>
-            <small>${esc(e.setName)} · ${esc(e.localId)}${e.variant !== 'normal' ? ' · ' + api.VARIANTS[e.variant] : ''}</small>
-            <span class="price">${e.price ? money(e.price.value, e.price.currency) : '—'}</span>
-          </button>`).join('')}</div>`
-      : `<p class="empty">${items.length ? 'Aucune carte ne correspond au filtre.' : 'Votre collection est vide.<br>Scannez une carte pour commencer !'}</p>
-         ${items.length ? '' : '<a class="btn primary" href="#/scan">Scanner une carte</a>'}`;
-    $$('.tile[data-uid]').forEach((b) => { b.onclick = () => showEntry(b.dataset.uid); });
+    const list = items.filter((e) => (!colState.lang || e.lang === colState.lang) &&
+      (!colState.type || TYPES[colState.type].test(e)) &&
+      (!q || api.normalize(`${e.name} ${e.setName} ${e.setId} ${e.localId}`).includes(q)));
+    list.sort(sorter[colState.sort]);
+    const filtered = colState.lang || colState.type || q;
+    $('#colSel').textContent = filtered ? `Sélection : ${sum(list, (e) => e.qty)} carte(s) · ${money(sum(list, valueEur))}` : '';
+
+    const grid = $('#colGrid');
+    if (!list.length) {
+      grid.innerHTML = `<p class="empty">${items.length ? 'Aucune carte ne correspond au filtre.' : 'Votre collection est vide.<br>Scannez une carte pour commencer !'}</p>
+        ${items.length ? '' : '<a class="btn primary" href="#/scan">Scanner une carte</a>'}`;
+      return;
+    }
+    if (colState.group === 'none') {
+      grid.innerHTML = `<div class="grid">${list.map(tileHtml).join('')}</div>`;
+    } else {
+      // Groupes : par série (dans une langue donnée) ou par langue.
+      const groups = new Map();
+      for (const e of list) {
+        const key = colState.group === 'lang' ? e.lang : `${e.lang}|${e.setId || 'manuel:' + e.setName}`;
+        if (!groups.has(key)) groups.set(key, []);
+        groups.get(key).push(e);
+      }
+      const ordered = [...groups.entries()].sort((a, b) => {
+        if (colState.group === 'lang') return b[1].length - a[1].length;
+        return (a[1][0].setName || '').localeCompare(b[1][0].setName || '', 'fr') || a[0].localeCompare(b[0]);
+      });
+      grid.innerHTML = ordered.map(([, cards]) => {
+        const first = cards[0];
+        const flag = api.LANGS[first.lang]?.flag ?? '';
+        const title = colState.group === 'lang'
+          ? `${flag} ${api.LANGS[first.lang]?.label ?? first.lang}`
+          : `${flag} ${esc(first.setName || 'Sans série')}`;
+        const canOpen = colState.group === 'set' && first.setId && !first.custom;
+        const distinct = new Set(cards.map((c) => c.cardId)).size;
+        return `<section class="group">
+          <header class="group-head">
+            <div><b>${title}</b><small>${sum(cards, (c) => c.qty)} carte(s)${canOpen && first.total ? ` · ${distinct}/${first.total} différentes` : ''} · ${money(sum(cards, valueEur))}</small></div>
+            ${canOpen ? `<button class="btn small ghost" data-set="${esc(first.setId)}" data-lang="${esc(first.lang)}">Série ›</button>` : ''}
+          </header>
+          <div class="grid">${cards.map(tileHtml).join('')}</div>
+        </section>`;
+      }).join('');
+      $$('[data-set]', grid).forEach((b) => { b.onclick = () => showSet(b.dataset.lang, b.dataset.set); });
+    }
+    $$('.tile[data-uid]', grid).forEach((b) => { b.onclick = () => showEntry(b.dataset.uid); });
   };
   draw();
 
   $('#colQ').oninput = (e) => { colState.q = e.target.value; draw(); };
   $('#colSort').onchange = (e) => { colState.sort = e.target.value; draw(); };
   $('#colLang').onchange = (e) => { colState.lang = e.target.value; draw(); };
+  $('#colGroup').onchange = (e) => { colState.group = e.target.value; draw(); };
+  $$('#colTypes .chip').forEach((c) => {
+    c.onclick = () => {
+      colState.type = c.dataset.type;
+      $$('#colTypes .chip').forEach((x) => x.classList.toggle('active', x === c));
+      draw();
+    };
+  });
   $('#refreshBtn').onclick = () => refreshPrices(items);
+}
+
+// --- Série complète : cartes possédées / manquantes -------------------------------------
+
+let setFilter = 'all';
+
+async function showSet(lang, setId) {
+  const body = openSheet(`<div class="loader">Chargement de la série…</div>`);
+  let set;
+  try {
+    set = await api.getSet(lang, setId);
+  } catch (err) {
+    body.innerHTML = `<p class="empty">Erreur : ${esc(err.message)}</p>`;
+    return;
+  }
+  if (!set) { body.innerHTML = `<p class="empty">Série introuvable en ${api.LANGS[lang]?.label ?? lang}.</p>`; return; }
+
+  const owned = new Map();
+  for (const e of await db.getAll()) {
+    if (e.lang !== lang || !String(e.cardId).startsWith(setId + '-')) continue;
+    const o = owned.get(e.cardId) || { qty: 0, variants: new Set() };
+    o.qty += e.qty;
+    o.variants.add(e.variant);
+    owned.set(e.cardId, o);
+  }
+  const official = set.cardCount?.official || 0;
+  const cards = set.cards || [];
+  const secret = (c) => /^\d+$/.test(c.localId) && official > 0 && parseInt(c.localId, 10) > official;
+  const main = cards.filter((c) => !secret(c));
+  const secrets = cards.filter(secret);
+  const have = (arr) => arr.filter((c) => owned.has(c.id)).length;
+  const pct = cards.length ? Math.round((have(cards) / cards.length) * 100) : 0;
+
+  const FILTERS = {
+    all: ['Toutes', () => true],
+    owned: ['Possédées', (c) => owned.has(c.id)],
+    missing: ['Manquantes', (c) => !owned.has(c.id)],
+    secret: ['Secrètes', secret],
+  };
+
+  body.innerHTML = `
+    <div class="set-head">
+      ${set.logo ? `<img src="${set.logo}.webp" alt="" onerror="this.remove()">` : ''}
+      <div>
+        <h2>${esc(set.name)}</h2>
+        <p class="muted small">${api.LANGS[lang]?.flag ?? ''} ${api.LANGS[lang]?.label ?? lang}${set.serie?.name ? ` · ${esc(set.serie.name)}` : ''}${set.releaseDate ? ` · ${dateFr(set.releaseDate)}` : ''}</p>
+      </div>
+    </div>
+    <div class="progress big"><span style="width:${pct}%"></span></div>
+    <p class="small">${have(cards)} / ${cards.length} cartes (${pct} %)${official ? ` · série principale ${have(main)}/${main.length}${secrets.length ? ` · secrètes ${have(secrets)}/${secrets.length}` : ''}` : ''}</p>
+    ${cards.length ? '' : '<p class="empty small">La base TCGdex ne liste pas encore les cartes de cette série.</p>'}
+    <div class="chips" id="setFilters">
+      ${Object.entries(FILTERS).map(([k, [l]]) => `<button class="chip ${k === setFilter ? 'active' : ''}" data-f="${k}">${l}</button>`).join('')}
+    </div>
+    <div id="setGrid"></div>`;
+
+  const drawSet = () => {
+    const list = cards.filter(FILTERS[setFilter][1]);
+    $('#setGrid', body).innerHTML = list.length
+      ? `<div class="grid">${list.map((c) => {
+          const o = owned.get(c.id);
+          return `<button class="tile ${o ? '' : 'missing'}" data-id="${esc(c.id)}">
+            <img loading="lazy" src="${api.img(c.image)}" alt="">
+            ${o ? `<span class="qty">×${o.qty}</span>` : ''}
+            <b>${esc(c.name)}</b>
+            <small>${esc(c.localId)}${official ? '/' + official : ''}${secret(c) ? ' · Secrète' : ''}${o ? ' · ' + [...o.variants].map((v) => api.VARIANTS[v]).join(', ') : ''}</small>
+          </button>`;
+        }).join('')}</div>`
+      : '<p class="empty small">Aucune carte.</p>';
+    $$('.tile[data-id]', body).forEach((b) => { b.onclick = () => showCard(lang, b.dataset.id); });
+  };
+  drawSet();
+  $$('#setFilters .chip', body).forEach((c) => {
+    c.onclick = () => {
+      setFilter = c.dataset.f;
+      $$('#setFilters .chip', body).forEach((x) => x.classList.toggle('active', x === c));
+      drawSet();
+    };
+  });
 }
 
 async function refreshPrices(items) {

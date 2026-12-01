@@ -252,6 +252,26 @@ legend { font-size: 0.8rem; color: var(--muted); margin-bottom: 6px; }
 .toast.warn { background: var(--warn); color: #2a1a00; }
 .credits { margin-top: 24px; }
 
+/* Collection : filtres, groupes, série */
+#colQ { margin-bottom: 8px; }
+.toolbar3 { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
+.toolbar3 label { display: flex; flex-direction: column; gap: 3px; font-size: 0.72rem; color: var(--muted); }
+.toolbar3 .input { min-height: 40px; padding: 6px 8px; font-size: 0.9rem; }
+.chips { display: flex; gap: 6px; overflow-x: auto; padding: 10px 0 4px; scrollbar-width: none; }
+.chips::-webkit-scrollbar { display: none; }
+.chips .chip { flex: 0 0 auto; }
+#colSel { margin: 4px 0 0; min-height: 1em; }
+.group { margin-top: 18px; }
+.group-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 8px 0; margin-bottom: 8px; border-bottom: 1px solid var(--line); }
+.group-head > div { display: flex; flex-direction: column; min-width: 0; }
+.group-head b { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.group-head small { color: var(--muted); font-size: 0.75rem; }
+.tile.missing img { filter: grayscale(1); opacity: .35; }
+.tile.missing b, .tile.missing small { opacity: .55; }
+.set-head { display: flex; align-items: center; gap: 12px; margin-bottom: 10px; }
+.set-head img { max-width: 110px; max-height: 50px; object-fit: contain; }
+.progress.big { height: 10px; border-radius: 5px; }
+
 /* Ajout manuel */
 .manual-btn { margin-top: 14px; }
 .manual-top { display: flex; gap: 12px; align-items: flex-start; }
