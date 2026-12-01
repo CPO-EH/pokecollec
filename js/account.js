@@ -99,8 +99,10 @@ export async function logout() {
 
 export const me = () => api('/me');
 export const changePassword = (oldPassword, newPassword) => api('/auth/password', { method: 'POST', body: { oldPassword, newPassword } });
-export const adminUsers = () => api('/admin/users');
-export const adminResetPassword = (username, password) => api('/admin/reset-password', { method: 'POST', body: { username, password } });
+// Administration
+export const adminOverview = () => api('/admin/overview');
+export const adminSettings = (values) => api('/admin/settings', { method: 'POST', body: values });
+export const adminUser = (username, action, extra = {}) => api('/admin/user', { method: 'POST', body: { username, action, ...extra } });
 
 // --- Modifications de la collection --------------------------------------------------
 

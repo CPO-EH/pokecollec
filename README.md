@@ -39,7 +39,7 @@ Le dossier `worker/` contient le serveur (Cloudflare Worker + base D1, offre gra
 - **Lecture par IA** (Claude Haiku 5.5, ≈ 0,02 centime par scan) réservée aux comptes connectés, avec un quota
   quotidien par compte (`AI_DAILY_QUOTA` dans `wrangler.toml`, 50 par défaut ; illimité pour l'administrateur).
   Si l'IA échoue ou que le quota est atteint, l'appli revient à la lecture classique.
-- **Administration** (Réglages › Compte › Administration) : liste des comptes, réinitialisation d'un mot de passe.
+- **Administration** (Réglages › Administration des comptes) : statistiques, inscriptions (code d'invitation, ouverture/fermeture), quota IA par défaut et par compte, réinitialisation de mot de passe, droits admin, désactivation, déconnexion à distance, consultation d'une collection, suppression de compte.
 
 Mise en place (une fois ; sous PowerShell, utiliser `npx.cmd`) :
 
@@ -50,11 +50,10 @@ npx.cmd wrangler login
 npx.cmd wrangler d1 migrations apply pokecollec --remote
 npx.cmd wrangler deploy
 npx.cmd wrangler secret put ANTHROPIC_API_KEY
-npx.cmd wrangler secret put INVITE_CODE
 ```
 
 - `ANTHROPIC_API_KEY` : clé créée sur console.anthropic.com (compte avec crédit).
-- `INVITE_CODE` : code à donner aux personnes autorisées à créer un compte.
+- Le code d'invitation se règle dans l'appli (Administration). Le secret `INVITE_CODE` reste possible en secours.
 - Les sites autorisés à appeler le serveur sont dans `worker/wrangler.toml` (`ALLOWED_ORIGINS`).
 
 ## Structure

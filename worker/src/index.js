@@ -3,6 +3,7 @@
 import * as auth from './auth.js';
 import { HttpError } from './auth.js';
 import { readCard } from './identify.js';
+import * as admin from './admin.js';
 
 const MAX_OPS = 500; // opérations de synchronisation par requête
 const MAX_ENTRY = 150_000; // taille max d'une carte (JSON, photo miniature incluse pour les cartes manuelles)
@@ -18,7 +19,7 @@ async function readJson(request) {
 }
 
 async function aiStatus(env, user) {
-  const limit = user.isAdmin ? null : parseInt(env.AI_DAILY_QUOTA || '50', 10);
+  const limit = user.isAdmin ? null : (user.aiQuota ?? await admin.defaultQuota(env));
   const row = await env.DB.prepare('SELECT count FROM ai_usage WHERE user_id = ? AND day = ?').bind(user.id, today()).first();
   return { used: row?.count ?? 0, limit };
 }
@@ -43,29 +44,10 @@ const routes = {
     return { ok: true };
   },
 
-  // Administrateur : réinitialiser le mot de passe d'un autre compte.
-  'POST /admin/reset-password': async (env, req) => {
-    const user = await auth.authenticate(env, req);
-    if (!user.isAdmin) throw new HttpError(403, 'forbidden', 'Réservé à l\'administrateur');
-    const { username, password } = await readJson(req);
-    auth.validateCredentials(username, password);
-    const target = await env.DB.prepare('SELECT id FROM users WHERE username = ?').bind(username).first();
-    if (!target) throw new HttpError(404, 'not_found', 'Compte introuvable');
-    await auth.setPassword(env, target.id, password);
-    return { ok: true };
-  },
-
-  'GET /admin/users': async (env, req) => {
-    const user = await auth.authenticate(env, req);
-    if (!user.isAdmin) throw new HttpError(403, 'forbidden', 'Réservé à l\'administrateur');
-    const { results } = await env.DB.prepare(
-      `SELECT u.username, u.is_admin, u.created_at,
-         (SELECT COUNT(*) FROM cards c WHERE c.user_id = u.id AND c.deleted = 0) AS cards,
-         (SELECT count FROM ai_usage a WHERE a.user_id = u.id AND a.day = ?) AS ai_today
-       FROM users u ORDER BY u.created_at`
-    ).bind(today()).all();
-    return { users: results };
-  },
+  // Administration (réservé aux administrateurs).
+  'GET /admin/overview': (env, req) => admin.overview(env, req),
+  'POST /admin/settings': (env, req) => admin.updateSettings(env, req),
+  'POST /admin/user': (env, req) => admin.userAction(env, req),
 
   // Synchronisation : envoie les changements locaux, reçoit ceux faits ailleurs depuis `since`.
   'POST /sync': async (env, req) => {

@@ -60,9 +60,12 @@ export async function register(env, { username, password, invite }) {
   const { n } = await env.DB.prepare('SELECT COUNT(*) AS n FROM users').first();
   const isFirst = n === 0;
   // Le premier compte devient administrateur. Ensuite, il faut le code d'invitation.
+  // Code réglé dans l'administration de l'appli, ou à défaut le secret INVITE_CODE.
   if (!isFirst) {
-    if (!env.INVITE_CODE) throw new HttpError(403, 'closed', 'Les inscriptions sont fermées');
-    if (typeof invite !== 'string' || !timingSafeEqual(invite.trim(), env.INVITE_CODE)) {
+    const settings = await getSettings(env);
+    const code = settings.invite_code || env.INVITE_CODE || '';
+    if (settings.registration === 'closed' || !code) throw new HttpError(403, 'closed', 'Les inscriptions sont fermées');
+    if (typeof invite !== 'string' || !timingSafeEqual(invite.trim(), code)) {
       throw new HttpError(403, 'bad_invite', 'Code d\'invitation invalide');
     }
   }
@@ -92,6 +95,7 @@ export async function login(env, { username, password }) {
     throw new HttpError(401, 'bad_login', 'Pseudo ou mot de passe incorrect');
   }
   await env.DB.prepare('DELETE FROM login_failures WHERE username = ?').bind(username).run();
+  if (user.disabled) throw new HttpError(403, 'disabled', 'Ce compte est désactivé. Contactez l\'administrateur.');
   return { token: await createSession(env, user.id), user: { id: user.id, username: user.username, isAdmin: !!user.is_admin } };
 }
 
@@ -100,11 +104,18 @@ export async function authenticate(env, request) {
   const m = (request.headers.get('Authorization') || '').match(/^Bearer\s+(\S+)$/);
   if (!m) throw new HttpError(401, 'no_session', 'Connexion requise');
   const row = await env.DB.prepare(
-    `SELECT u.id, u.username, u.is_admin, s.token_hash FROM sessions s JOIN users u ON u.id = s.user_id
+    `SELECT u.id, u.username, u.is_admin, u.disabled, u.ai_quota, u.last_seen, s.token_hash
+     FROM sessions s JOIN users u ON u.id = s.user_id
      WHERE s.token_hash = ? AND s.expires_at > ?`
   ).bind(await sha256Hex(m[1]), nowIso()).first();
   if (!row) throw new HttpError(401, 'expired', 'Session expirée, reconnectez-vous');
-  return { id: row.id, username: row.username, isAdmin: !!row.is_admin, tokenHash: row.token_hash };
+  if (row.disabled) throw new HttpError(401, 'disabled', 'Ce compte est désactivé');
+  // Dernière activité, mise à jour au plus toutes les 10 minutes.
+  const now = nowIso();
+  if (!row.last_seen || Date.parse(now) - Date.parse(row.last_seen) > 600000) {
+    await env.DB.prepare('UPDATE users SET last_seen = ? WHERE id = ?').bind(now, row.id).run();
+  }
+  return { id: row.id, username: row.username, isAdmin: !!row.is_admin, aiQuota: row.ai_quota, tokenHash: row.token_hash };
 }
 
 export async function logout(env, user) {
@@ -117,6 +128,21 @@ export async function changePassword(env, user, { oldPassword, newPassword }) {
   if (!ok) throw new HttpError(401, 'bad_login', 'Ancien mot de passe incorrect');
   validateCredentials(user.username, newPassword);
   await setPassword(env, user.id, newPassword, user.tokenHash);
+}
+
+// --- Réglages de l'appli (modifiables par l'administrateur) ---------------------------------
+
+export async function getSettings(env) {
+  const { results } = await env.DB.prepare('SELECT key, value FROM app_settings').all();
+  return Object.fromEntries(results.map((r) => [r.key, r.value]));
+}
+
+export async function putSettings(env, values) {
+  const stmts = Object.entries(values).map(([k, v]) =>
+    v == null
+      ? env.DB.prepare('DELETE FROM app_settings WHERE key = ?').bind(k)
+      : env.DB.prepare('INSERT INTO app_settings (key, value) VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value').bind(k, String(v)));
+  if (stmts.length) await env.DB.batch(stmts);
 }
 
 /** Change le mot de passe et ferme les autres sessions (sauf celle à garder). */

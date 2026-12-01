@@ -17,14 +17,15 @@ const langOptions = (selected, withAuto = false) =>
 
 // --- Routeur -----------------------------------------------------------------
 
-const routes = { scan: renderScan, search: renderSearch, collection: renderCollection, settings: renderSettings };
+const routes = { scan: renderScan, search: renderSearch, collection: renderCollection, settings: renderSettings, admin: renderAdmin };
 
 function route() {
   const name = (location.hash.match(/^#\/(\w+)/) || [])[1] || 'scan';
   leaveView?.();
   leaveView = null;
   closeSheet();
-  $$('.tabbar a').forEach((a) => a.classList.toggle('active', a.dataset.tab === name));
+  const tab = name === 'admin' ? 'settings' : name;
+  $$('.tabbar a').forEach((a) => a.classList.toggle('active', a.dataset.tab === tab));
   view.scrollTop = 0;
   window.scrollTo(0, 0);
   (routes[name] || renderScan)();
@@ -1156,21 +1157,7 @@ async function renderAccountBox() {
         <button class="btn primary">Changer</button>
       </form>
     </details>
-    ${s.isAdmin ? `
-    <details class="sub" id="adminBox">
-      <summary>Administration</summary>
-      <div id="userList" class="small muted">Chargement…</div>
-      <form class="form" id="resetForm">
-        <p class="small muted">Réinitialiser le mot de passe d'un compte (la personne devra se reconnecter) :</p>
-        <div class="row">
-          <label>Pseudo<input class="input" name="username" autocapitalize="none" required></label>
-          <label>Nouveau mot de passe<input class="input" name="password" type="text" minlength="8" required autocomplete="off"></label>
-        </div>
-        <button class="btn ghost">Réinitialiser</button>
-      </form>
-      <p class="small muted">Pour laisser d'autres personnes créer un compte, définis un code d'invitation sur le serveur
-        (<code>npx.cmd wrangler secret put INVITE_CODE</code> dans le dossier <code>worker</code>) et donne-le leur.</p>
-    </details>` : ''}`;
+    ${s.isAdmin ? '<a class="btn primary wide" href="#/admin">🛠 Administration des comptes ›</a>' : ''}`;
 
   const info = $('#accInfo', box);
   const refreshInfo = async () => {
@@ -1217,28 +1204,239 @@ async function renderAccountBox() {
     }
   };
 
-  if (s.isAdmin) {
-    $('#adminBox', box).addEventListener('toggle', async (ev) => {
-      if (!ev.target.open) return;
-      try {
-        const { users } = await account.adminUsers();
-        $('#userList', box).innerHTML = `<table class="users"><tr><th>Pseudo</th><th>Cartes</th><th>IA auj.</th></tr>${users.map((u) =>
-          `<tr><td>${esc(u.username)}${u.is_admin ? ' ★' : ''}</td><td>${u.cards}</td><td>${u.ai_today ?? 0}</td></tr>`).join('')}</table>`;
-      } catch (err) {
-        $('#userList', box).textContent = err.message;
+}
+
+// --- Administration des comptes -----------------------------------------------------------
+
+function randomCode(length, alphabet = 'abcdefghjkmnpqrstuvwxyz23456789') {
+  const bytes = crypto.getRandomValues(new Uint8Array(length));
+  return [...bytes].map((b) => alphabet[b % alphabet.length]).join('');
+}
+const newPassword = () => randomCode(4) + '-' + randomCode(4) + '-' + randomCode(4);
+
+async function copyText(text) {
+  try {
+    await navigator.clipboard.writeText(text);
+    toast('Copié ✓', 'ok');
+  } catch {
+    prompt('Copie ce texte :', text);
+  }
+}
+
+let adminData = null;
+let adminFilter = '';
+
+async function renderAdmin() {
+  const s = account.session();
+  if (!s?.isAdmin) {
+    view.innerHTML = `<section class="page"><h1>Administration</h1><p class="empty">Réservé aux administrateurs.</p>
+      <a class="btn ghost" href="#/settings">‹ Réglages</a></section>`;
+    return;
+  }
+  view.innerHTML = `<section class="page"><a class="back" href="#/settings">‹ Réglages</a><h1>Administration</h1><div class="loader">Chargement…</div></section>`;
+  try {
+    adminData = await account.adminOverview();
+  } catch (err) {
+    view.innerHTML = `<section class="page"><a class="back" href="#/settings">‹ Réglages</a><h1>Administration</h1>
+      <p class="empty">Erreur : ${esc(err.message)}</p></section>`;
+    return;
+  }
+  drawAdmin();
+}
+
+function drawAdmin() {
+  const { settings: st, stats, users } = adminData;
+  view.innerHTML = `
+    <section class="page">
+      <a class="back" href="#/settings">‹ Réglages</a>
+      <h1>Administration</h1>
+      <div class="stats stats4">
+        <div><small>Comptes</small><strong>${stats.users}</strong><small>${stats.activeUsers} actifs (30 j)</small></div>
+        <div><small>Cartes</small><strong>${stats.cards}</strong><small>tous comptes</small></div>
+        <div><small>IA aujourd'hui</small><strong>${stats.aiToday}</strong><small>scans</small></div>
+        <div><small>IA ce mois</small><strong>${stats.aiMonth}</strong><small>≈ ${money(stats.aiMonthCostEur)}</small></div>
+      </div>
+
+      <h3>Inscriptions et quotas</h3>
+      <form class="card-panel form" id="admSettings">
+        <label>Nouvelles inscriptions
+          <select class="input" name="registration">
+            <option value="invite" ${st.registration === 'invite' ? 'selected' : ''}>Ouvertes avec le code d'invitation</option>
+            <option value="closed" ${st.registration === 'closed' ? 'selected' : ''}>Fermées</option>
+          </select>
+        </label>
+        <label>Code d'invitation
+          <div class="input-row">
+            <input class="input" name="inviteCode" value="${esc(st.inviteCode)}" placeholder="${st.inviteFromSecret ? '(défini sur le serveur)' : 'aucun'}" autocomplete="off" autocapitalize="none">
+            <button type="button" class="btn ghost small" id="genInvite">Générer</button>
+            <button type="button" class="btn ghost small" id="copyInvite">Copier</button>
+          </div>
+        </label>
+        <p class="muted small">À donner aux personnes autorisées à créer un compte. Changer le code n'affecte pas les comptes existants.</p>
+        <label>Scans IA par jour et par compte (par défaut)
+          <input class="input" name="aiDailyQuota" type="number" min="0" max="10000" value="${st.aiDailyQuota}" inputmode="numeric">
+        </label>
+        <p class="muted small">Les administrateurs n'ont pas de limite. Un quota personnalisé peut être réglé par compte.</p>
+        <button class="btn primary">Enregistrer</button>
+      </form>
+
+      <h3>Comptes (${users.length})</h3>
+      <input class="input" id="admQ" placeholder="Rechercher un pseudo…" value="${esc(adminFilter)}">
+      <div id="admUsers" class="user-list"></div>
+    </section>`;
+
+  const form = $('#admSettings');
+  $('#genInvite').onclick = () => { form.inviteCode.value = `poke-${randomCode(8)}`; };
+  $('#copyInvite').onclick = () => form.inviteCode.value && copyText(form.inviteCode.value);
+  form.onsubmit = async (e) => {
+    e.preventDefault();
+    const f = Object.fromEntries(new FormData(form));
+    try {
+      adminData = await account.adminSettings({ registration: f.registration, inviteCode: f.inviteCode, aiDailyQuota: f.aiDailyQuota });
+      toast('Réglages enregistrés ✓', 'ok');
+      drawAdmin();
+    } catch (err) {
+      toast(err.message, 'warn');
+    }
+  };
+
+  const drawUsers = () => {
+    const q = adminFilter.trim().toLowerCase();
+    const list = users.filter((u) => !q || u.username.toLowerCase().includes(q));
+    $('#admUsers').innerHTML = list.map((u) => {
+      const quota = u.isAdmin ? '∞' : (u.aiQuota ?? st.aiDailyQuota);
+      return `<button class="user-row ${u.disabled ? 'off' : ''}" data-user="${esc(u.username)}">
+        <div class="user-main">
+          <b>${esc(u.username)}</b>
+          ${u.isAdmin ? '<span class="badge ok">admin</span>' : ''}
+          ${u.disabled ? '<span class="badge warn">désactivé</span>' : ''}
+          ${u.aiQuota != null && !u.isAdmin ? '<span class="badge">quota perso</span>' : ''}
+        </div>
+        <small>${u.qty} carte(s) · ${money(u.valueEur)} · IA ${u.aiToday}/${quota} auj., ${u.aiMonth} ce mois</small>
+        <small class="muted">${u.lastSeen ? `Vu ${timeAgo(u.lastSeen)}` : 'Jamais connecté depuis'} · inscrit le ${dateFr(u.createdAt)}</small>
+      </button>`;
+    }).join('') || '<p class="empty small">Aucun compte.</p>';
+    $$('#admUsers .user-row').forEach((b) => { b.onclick = () => showAdminUser(b.dataset.user); });
+  };
+  drawUsers();
+  $('#admQ').oninput = (e) => { adminFilter = e.target.value; drawUsers(); };
+}
+
+function showAdminUser(username) {
+  const u = adminData.users.find((x) => x.username === username);
+  if (!u) return;
+  const me = account.session()?.username?.toLowerCase() === u.username.toLowerCase();
+  const st = adminData.settings;
+  const body = openSheet(`
+    <h2>${esc(u.username)} ${u.isAdmin ? '<span class="badge ok">admin</span>' : ''}${u.disabled ? '<span class="badge warn">désactivé</span>' : ''}</h2>
+    <p class="muted small">Inscrit le ${dateFr(u.createdAt)} · ${u.lastSeen ? `vu ${timeAgo(u.lastSeen)}` : 'pas d\'activité récente'} · ${u.sessions} appareil(s) connecté(s)</p>
+    <div class="stats">
+      <div><small>Cartes</small><strong>${u.qty}</strong><small>${u.cards} différentes</small></div>
+      <div><small>Valeur</small><strong>${money(u.valueEur)}</strong></div>
+      <div><small>IA</small><strong>${u.aiToday}</strong><small>auj. · ${u.aiMonth} ce mois</small></div>
+    </div>
+    <button class="btn ghost wide" id="admCards">Voir sa collection</button>
+
+    <h3>Mot de passe</h3>
+    <form class="form" id="admPw">
+      <div class="input-row">
+        <input class="input" name="password" value="${newPassword()}" minlength="8" autocomplete="off" autocapitalize="none">
+        <button type="button" class="btn ghost small" id="admPwGen">Autre</button>
+      </div>
+      <button class="btn ghost">Réinitialiser le mot de passe</button>
+      <p class="muted small">La personne sera déconnectée partout ; communique-lui le nouveau mot de passe.</p>
+    </form>
+
+    ${u.isAdmin ? '' : `
+    <h3>Quota IA</h3>
+    <form class="form" id="admQuota">
+      <div class="input-row">
+        <input class="input" name="quota" type="number" min="0" max="10000" value="${u.aiQuota ?? ''}" placeholder="par défaut : ${st.aiDailyQuota}" inputmode="numeric">
+        <button class="btn ghost small">Enregistrer</button>
+      </div>
+      <p class="muted small">Scans par jour. Vide = quota par défaut, 0 = pas d'IA.</p>
+    </form>`}
+
+    <h3>Compte</h3>
+    <div class="admin-actions">
+      ${me ? '<p class="muted small">C\'est ton compte : les actions sensibles sont désactivées.</p>' : `
+      <button class="btn ghost" data-act="set-admin" data-value="${u.isAdmin ? '' : '1'}">${u.isAdmin ? 'Retirer les droits admin' : 'Nommer administrateur'}</button>
+      <button class="btn ghost" data-act="logout-all">Déconnecter de tous ses appareils</button>
+      <button class="btn ${u.disabled ? 'primary' : 'ghost'}" data-act="set-disabled" data-value="${u.disabled ? '' : '1'}">${u.disabled ? 'Réactiver le compte' : 'Désactiver le compte'}</button>
+      <button class="btn danger" data-act="delete">Supprimer le compte et sa collection</button>`}
+    </div>`);
+
+  const run = async (action, extra = {}) => {
+    try {
+      const res = await account.adminUser(u.username, action, extra);
+      toast(`${res.message} ✓`, 'ok');
+      adminData = await account.adminOverview();
+      drawAdmin();
+      return res;
+    } catch (err) {
+      toast(err.message, 'warn');
+      return null;
+    }
+  };
+
+  const pw = $('#admPw', body);
+  $('#admPwGen', body).onclick = () => { pw.password.value = newPassword(); };
+  pw.onsubmit = async (e) => {
+    e.preventDefault();
+    const password = pw.password.value.trim();
+    if (!confirm(`Réinitialiser le mot de passe de ${u.username} ?\nNouveau mot de passe : ${password}`)) return;
+    if (await run('reset-password', { password })) {
+      await copyText(password);
+      showAdminUser(u.username);
+    }
+  };
+  $('#admQuota', body)?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    if (await run('set-quota', { quota: e.target.quota.value })) showAdminUser(u.username);
+  });
+  $('#admCards', body).onclick = () => showAdminCards(u.username);
+  $$('[data-act]', body).forEach((b) => {
+    b.onclick = async () => {
+      const act = b.dataset.act;
+      const value = !!b.dataset.value;
+      if (act === 'delete') {
+        const typed = prompt(`Supprimer définitivement ${u.username} et toute sa collection (${u.qty} cartes) ?\nCette action est irréversible.\n\nTape le pseudo pour confirmer :`);
+        if (typed !== u.username) { if (typed != null) toast('Pseudo incorrect, rien n\'a été supprimé.', 'warn'); return; }
+        if (await run('delete', { confirm: typed })) closeSheet();
+        return;
       }
-    });
-    $('#resetForm', box).onsubmit = async (e) => {
-      e.preventDefault();
-      const f = Object.fromEntries(new FormData(e.target));
-      try {
-        await account.adminResetPassword(f.username.trim(), f.password);
-        toast(`Mot de passe de ${f.username.trim()} réinitialisé ✓`, 'ok');
-        e.target.reset();
-      } catch (err) {
-        toast(err.message, 'warn');
-      }
+      const labels = {
+        'set-admin': value ? `Donner les droits administrateur à ${u.username} ?` : `Retirer les droits administrateur de ${u.username} ?`,
+        'logout-all': `Déconnecter ${u.username} de tous ses appareils ?`,
+        'set-disabled': value ? `Désactiver ${u.username} ? Il ne pourra plus se connecter (sa collection est conservée).` : `Réactiver ${u.username} ?`,
+      };
+      if (!confirm(labels[act])) return;
+      if (await run(act, { value })) showAdminUser(u.username);
     };
+  });
+}
+
+async function showAdminCards(username) {
+  const body = openSheet('<div class="loader">Chargement de la collection…</div>');
+  try {
+    const { cards } = await account.adminUser(username, 'cards');
+    const total = cards.reduce((n, c) => n + (c.price?.currency === 'EUR' ? c.price.value * c.qty : 0), 0);
+    body.innerHTML = `
+      <button class="btn small ghost" id="admBack">‹ ${esc(username)}</button>
+      <h2>Collection de ${esc(username)}</h2>
+      <p class="muted small">${cards.reduce((n, c) => n + c.qty, 0)} carte(s) · ${money(total)} · lecture seule</p>
+      ${cards.length ? `<div class="grid">${cards.map((c) => `
+        <div class="tile">
+          <img loading="lazy" src="${api.img(c.image)}" alt="">
+          ${c.qty > 1 ? `<span class="qty">×${c.qty}</span>` : ''}
+          <span class="flag">${api.LANGS[c.lang]?.flag ?? c.lang}</span>
+          <b>${esc(c.name)}</b>
+          <small>${esc(c.setName)} · ${esc(c.localId ?? '')}${c.total ? '/' + c.total : ''}${c.variant !== 'normal' ? ' · ' + (api.VARIANTS[c.variant] ?? '') : ''}</small>
+          <span class="price">${c.price ? money(c.price.value, c.price.currency) : '—'}</span>
+        </div>`).join('')}</div>` : '<p class="empty">Collection vide.</p>'}`;
+    $('#admBack', body).onclick = () => showAdminUser(username);
+  } catch (err) {
+    body.innerHTML = `<p class="empty">Erreur : ${esc(err.message)}</p>`;
   }
 }
 

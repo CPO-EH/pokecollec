@@ -283,6 +283,27 @@ legend { font-size: 0.8rem; color: var(--muted); margin-bottom: 6px; }
 .gem-hint { margin: 0; padding: 8px 10px; border-radius: 10px; background: color-mix(in srgb, var(--accent) 12%, transparent); }
 .links { display: flex; flex-wrap: wrap; gap: 6px; margin: 10px 0 4px; }
 
+/* Administration */
+.back { display: inline-block; margin-bottom: 6px; color: var(--muted); text-decoration: none; font-size: 0.9rem; }
+.stats.stats4 { grid-template-columns: repeat(2, 1fr); }
+@media (min-width: 600px) { .stats.stats4 { grid-template-columns: repeat(4, 1fr); } }
+.input-row { display: flex; gap: 6px; align-items: center; }
+.input-row .input { flex: 1; min-width: 0; }
+.input-row .btn { flex: 0 0 auto; }
+.user-list { display: flex; flex-direction: column; gap: 8px; margin-top: 10px; }
+.user-row {
+  display: flex; flex-direction: column; gap: 3px; text-align: left; width: 100%;
+  padding: 12px 14px; border-radius: var(--radius); border: 1px solid var(--line);
+  background: var(--surface); color: var(--text); font: inherit; cursor: pointer;
+}
+.user-row:active { transform: scale(0.99); }
+.user-row.off { opacity: .6; }
+.user-main { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.user-main .badge { margin: 0; }
+.user-row small { font-size: 0.78rem; }
+.admin-actions { display: flex; flex-direction: column; gap: 8px; }
+h2 .badge { vertical-align: middle; font-size: 0.7rem; }
+
 /* Compte */
 .seg { display: grid; grid-template-columns: 1fr 1fr; gap: 4px; padding: 4px; margin-bottom: 12px; border-radius: 12px; background: var(--surface-2); }
 .seg button { min-height: 38px; border: 0; border-radius: 9px; background: none; color: var(--muted); font: inherit; font-weight: 600; cursor: pointer; }
