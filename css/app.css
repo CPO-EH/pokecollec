@@ -472,3 +472,9 @@ body.pgc-open { overflow: hidden; }
 .pgc-level::before { content: ''; position: absolute; width: 14px; height: 14px; border-radius: 50%; border: 1px solid rgba(255, 255, 255, 0.6); }
 .pgc-level i { width: 12px; height: 12px; border-radius: 50%; background: var(--warn); transition: transform 0.1s linear; }
 .pgc-level.ok i { background: var(--ok); }
+
+/* Offres (plus de scans IA) */
+.offer { display: flex; justify-content: space-between; align-items: center; gap: 12px; margin-bottom: 10px; }
+.offer p { margin: 4px 0 0; }
+.offer-buy { display: flex; flex-direction: column; align-items: flex-end; gap: 6px; white-space: nowrap; }
+.offer-buy strong { font-size: 1.15rem; color: var(--accent); }

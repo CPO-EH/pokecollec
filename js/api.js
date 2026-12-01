@@ -1,4 +1,6 @@
 // Accès à l'API publique TCGdex (https://tcgdex.dev) : cartes, extensions, cotes.
+import { server } from './account.js';
+
 const BASE = 'https://api.tcgdex.net/v2';
 const memo = new Map();
 
@@ -86,6 +88,7 @@ export const setIdOf = (cardId) => cardId.slice(0, cardId.lastIndexOf('-'));
 export function img(base, quality = 'low') {
   if (!base) return 'icons/icon.svg';
   if (base.startsWith('data:')) return base; // photo d'une carte ajoutée manuellement
+  if (base.startsWith('/photos/')) return server() + base; // photo rangée sur le serveur
   return `${base}/${quality}.webp`;
 }
 

@@ -20,17 +20,17 @@ const langOptions = (selected, withAuto = false) =>
 // --- Routeur -----------------------------------------------------------------
 
 const routes = { scan: renderScan, search: renderSearch, collection: renderCollection, settings: renderSettings, admin: renderAdmin, series: renderSeries, serie: renderSerieView,
-  pregrade: (uid) => pregrade.render(view, uid, { aiEnabled }) };
+  pregrade: (uid) => pregrade.render(view, uid, { aiEnabled }), verify: renderVerify, reset: renderReset, offers: renderOffers };
 
 function route() {
   // #/serie/fr/sv03.5 → name = 'serie', params = ['fr', 'sv03.5']
   const parts = location.hash.replace(/^#\/?/, '').split('/').filter(Boolean).map(decodeURIComponent);
-  const name = parts[0] || 'scan';
+  const name = (parts[0] || 'scan').split('?')[0];
   const params = parts.slice(1);
   leaveView?.();
   leaveView = null;
   closeSheet();
-  const tab = { admin: 'settings', serie: 'series', pregrade: 'collection' }[name] || name;
+  const tab = { admin: 'settings', serie: 'series', pregrade: 'collection', verify: 'settings', reset: 'settings', offers: 'settings' }[name] || name;
   $$('.tabbar a').forEach((a) => a.classList.toggle('active', a.dataset.tab === tab));
   view.scrollTop = 0;
   window.scrollTo(0, 0);
@@ -187,6 +187,7 @@ const aiEnabled = () => account.isLoggedIn();
 
 let scanMode = 'card'; // 'card' ou 'slab' (carte gradée)
 let pendingGrading = null; // gradation lue sur le dernier scan de slab, proposée à l'ajout
+let aiLimitNotice = ''; // quota IA atteint lors du dernier scan (message + lien vers les offres)
 
 // Dernière photo analysée : sert de miniature si la carte est ajoutée manuellement.
 let lastScan = { thumb: null, setCode: '', at: 0 };
@@ -219,6 +220,7 @@ async function analyse(canvas) {
 
   let r = null;
   pendingGrading = null;
+  aiLimitNotice = '';
   if (scanMode === 'slab') {
     // Carte gradée : l'IA lit l'étiquette (société, note, certificat) et la carte.
     pendingGrading = { slabFront: thumbnail(canvas, 360), at: Date.now() };
@@ -257,7 +259,9 @@ async function analyse(canvas) {
       r = await scanner.recognizeAI(canvas);
     } catch (err) {
       console.warn('IA', err);
-      toast(`IA indisponible (${err.message}) — lecture classique`, 'warn');
+      // Quota atteint : on le dit clairement et on propose les offres (bandeau sous le résultat).
+      if (err.status === 429) { aiLimitNotice = err.data?.offers ? err.message : ''; toast(err.message, 'warn'); }
+      else toast(`IA indisponible (${err.message}) — lecture classique`, 'warn');
     }
   }
   if (!r) {
@@ -286,6 +290,7 @@ async function analyse(canvas) {
       <form class="grow form" id="idForm">
         ${pendingGrading ? `<div><span class="badge ok">🏅 ${pendingGrading.company ? esc(grading.gradeLabel(pendingGrading, { withMention: true })) : 'Carte gradée'}${pendingGrading.cert ? ` · cert. ${esc(pendingGrading.cert)}` : ''}</span>${pendingGrading.qrUrl ? '<span class="badge ok">QR code lu ✓</span>' : ''}</div>` : ''}
         <div>${r.source === 'ia' ? `<span class="badge ok">✨ Lu par l'IA${r.confidence === 'low' ? ' (incertain)' : ''}${r.ai?.limit ? ` · ${r.ai.used}/${r.ai.limit} aujourd'hui` : ''}</span>` : `<span class="badge">Lecture classique (OCR)${aiEnabled() ? '' : ' · connectez-vous pour l\'IA'}</span>`}${langNote}</div>
+        ${aiLimitNotice ? `<p class="small gem-hint">${esc(aiLimitNotice)} <a href="#/offers">Voir les offres ›</a></p>` : ''}
         <label>Nom<input class="input" name="name" value="${esc(r.name)}" placeholder="ex. Pikachu" autocomplete="off"></label>
         <div class="row">
           <label>N°<input class="input" name="number" value="${esc(r.number)}" inputmode="numeric" placeholder="25"></label>
@@ -1319,47 +1324,89 @@ async function renderAccountBox() {
   const box = $('#accountBox');
   if (!box) return;
   const s = account.session();
+  const cfg = await account.serverConfig(); // null = ancien relais (pseudo + code d'invitation)
+  if (!$('#accountBox')) return;
 
   if (!s) {
     let mode = 'login';
+    let notice = '';
     const draw = () => {
+      const emailAuth = !!cfg?.emailAuth;
+      const needInvite = !cfg || cfg.registration === 'invite';
+      const closed = cfg?.registration === 'closed';
+      const fields = {
+        login: `<label>${emailAuth ? 'Pseudo ou email' : 'Pseudo'}<input class="input" name="login" autocomplete="username" autocapitalize="none" spellcheck="false" required></label>
+          <label>Mot de passe<input class="input" name="password" type="password" autocomplete="current-password" required></label>`,
+        register: closed ? '<p class="muted">Les inscriptions sont fermées pour le moment.</p>' : `
+          <label>Pseudo<input class="input" name="username" autocomplete="username" autocapitalize="none" spellcheck="false" required minlength="3" maxlength="24"></label>
+          ${emailAuth ? '<label>Email<input class="input" name="email" type="email" autocomplete="email" autocapitalize="none" spellcheck="false" required></label>' : ''}
+          <label>Mot de passe<input class="input" name="password" type="password" autocomplete="new-password" required minlength="8"></label>
+          ${needInvite ? `<label>Code d'invitation<input class="input" name="invite" autocomplete="off" autocapitalize="none" placeholder="donné par l'administrateur"></label>` : ''}
+          ${emailAuth ? '<p class="muted small">Un lien de confirmation sera envoyé à ton adresse. En créant un compte, tu acceptes que ta collection soit stockée sur le serveur de PokeCollec.</p>' : ''}`,
+        forgot: `<label>Email du compte<input class="input" name="email" type="email" autocomplete="email" autocapitalize="none" required></label>
+          <p class="muted small">Tu recevras un lien pour choisir un nouveau mot de passe.</p>`,
+      }[mode];
+      const label = { login: 'Se connecter', register: 'Créer mon compte', forgot: 'Recevoir le lien' }[mode];
       box.innerHTML = `
         <div class="seg">
-          <button type="button" data-mode="login" class="${mode === 'login' ? 'active' : ''}">Se connecter</button>
+          <button type="button" data-mode="login" class="${mode !== 'register' ? 'active' : ''}">Se connecter</button>
           <button type="button" data-mode="register" class="${mode === 'register' ? 'active' : ''}">Créer un compte</button>
         </div>
+        ${notice ? `<p class="gem-hint small">${notice}</p>` : ''}
         <form class="form" id="authForm">
-          <label>Pseudo<input class="input" name="username" autocomplete="username" autocapitalize="none" spellcheck="false" required></label>
-          <label>Mot de passe<input class="input" name="password" type="password" autocomplete="${mode === 'login' ? 'current-password' : 'new-password'}" required minlength="${mode === 'login' ? 1 : 8}"></label>
-          ${mode === 'register' ? `<label>Code d'invitation<input class="input" name="invite" autocomplete="off" autocapitalize="none" placeholder="donné par l'administrateur"></label>
-            <p class="muted small">Le tout premier compte créé devient administrateur et n'a pas besoin de code.</p>` : ''}
-          <button class="btn primary">${mode === 'login' ? 'Se connecter' : 'Créer mon compte'}</button>
+          ${fields}
+          ${mode === 'register' && closed ? '' : `<button class="btn primary">${label}</button>`}
           <p class="small neg" id="authErr"></p>
         </form>
+        ${mode === 'login' && emailAuth ? '<button type="button" class="btn small ghost" id="forgotBtn">Mot de passe oublié ?</button>' : ''}
+        ${mode === 'forgot' ? '<button type="button" class="btn small ghost" data-mode="login">← Retour</button>' : ''}
         <p class="muted small">Avec un compte : collection sauvegardée en ligne et synchronisée entre tes appareils, lecture des cartes par IA.
           Sans compte : tout reste sur cet appareil, lecture classique.</p>`;
-      $$('.seg button', box).forEach((b) => { b.onclick = () => { mode = b.dataset.mode; draw(); }; });
+      $$('[data-mode]', box).forEach((b) => { b.onclick = () => { mode = b.dataset.mode; notice = ''; draw(); }; });
+      $('#forgotBtn', box)?.addEventListener('click', () => { mode = 'forgot'; notice = ''; draw(); });
       const form = $('#authForm', box);
       form.onsubmit = async (e) => {
         e.preventDefault();
         const f = Object.fromEntries(new FormData(form));
         const btn = $('button.primary', form);
+        const err = $('#authErr', box);
         btn.disabled = true;
-        $('#authErr', box).textContent = '';
+        err.textContent = '';
         try {
+          if (mode === 'forgot') {
+            await account.forgotPassword(f.email.trim());
+            mode = 'login';
+            notice = `📧 Si un compte existe pour ${esc(f.email.trim())}, un lien vient d'y être envoyé (pense aux spams).`;
+            return draw();
+          }
+          const who = (f.login || f.username).trim();
           const n = await account.unownedLocalCount();
           // Jamais de perte : refuser annule la connexion au lieu d'effacer les cartes.
-          if (n > 0 && !confirm(`Les ${n} carte(s) de cet appareil vont être ajoutées à ton compte « ${f.username.trim()} ».\n\nOK pour continuer, Annuler pour ne pas te connecter (rien n'est effacé).`)) {
+          if (n > 0 && !confirm(`Les ${n} carte(s) de cet appareil vont être ajoutées à ton compte « ${who} ».\n\nOK pour continuer, Annuler pour ne pas te connecter (rien n'est effacé).`)) {
             btn.disabled = false;
             return;
           }
-          const keepLocal = true;
-          if (mode === 'login') await account.login(f.username.trim(), f.password, { keepLocal });
-          else await account.register(f.username.trim(), f.password, f.invite || '', { keepLocal });
-          toast(`Bienvenue ${f.username.trim()} ✓`, 'ok');
+          if (mode === 'login') {
+            await account.login(who, f.password, { keepLocal: true });
+          } else {
+            const r = await account.register({ username: who, email: f.email?.trim(), password: f.password, invite: f.invite || '' }, { keepLocal: true });
+            if (r.pending) {
+              mode = 'login';
+              notice = `📧 Compte créé ! Ouvre le lien envoyé à <b>${esc(r.email)}</b> pour l'activer (pense aux spams).`;
+              return draw();
+            }
+          }
+          toast(`Bienvenue ${who} ✓`, 'ok');
           renderSettings();
-        } catch (err) {
-          $('#authErr', box).textContent = err.message;
+        } catch (e2) {
+          err.textContent = e2.message;
+          if (e2.code === 'unverified') {
+            err.insertAdjacentHTML('beforeend', ' <button type="button" class="btn small ghost" id="resendBtn">Renvoyer le lien</button>');
+            $('#resendBtn', box).onclick = async (ev) => {
+              ev.target.disabled = true;
+              try { await account.resendVerification((f.login || '').trim()); toast('Lien renvoyé 📧', 'ok'); } catch (e3) { toast(e3.message, 'warn'); }
+            };
+          }
           btn.disabled = false;
         }
       };
@@ -1375,6 +1422,8 @@ async function renderAccountBox() {
       <button class="btn ghost" id="syncBtn">↻ Synchroniser</button>
       <button class="btn ghost" id="logoutBtn">Se déconnecter</button>
     </div>
+    ${cfg ? '<a class="btn ghost wide" href="#/offers">✨ Plus de scans IA ›</a>' : ''}
+    <div id="emailBox"></div>
     <details class="sub">
       <summary>Changer le mot de passe</summary>
       <form class="form" id="pwForm">
@@ -1383,7 +1432,15 @@ async function renderAccountBox() {
         <button class="btn primary">Changer</button>
       </form>
     </details>
-    ${s.isAdmin ? '<a class="btn primary wide" href="#/admin">🛠 Administration des comptes ›</a>' : ''}`;
+    ${cfg ? `<details class="sub">
+      <summary>Supprimer mon compte</summary>
+      <form class="form" id="delForm">
+        <p class="small">Ton compte, ta collection en ligne et tes photos seront effacés définitivement, sur tous tes appareils. Exporte ta collection avant si tu veux la garder.</p>
+        <label>Mot de passe<input class="input" name="password" type="password" autocomplete="current-password" required></label>
+        <button class="btn danger">Supprimer définitivement</button>
+      </form>
+    </details>` : ''}
+    ${s.isAdmin ? '<a class="btn primary wide" href="#/admin">🛠 Administration ›</a>' : ''}`;
 
   const info = $('#accInfo', box);
   const refreshInfo = async () => {
@@ -1391,12 +1448,39 @@ async function renderAccountBox() {
     let ai = '';
     try {
       const m = await account.me();
-      ai = m.ai.limit == null ? `Scans IA aujourd'hui : ${m.ai.used} (illimité)` : `Scans IA aujourd'hui : ${m.ai.used} / ${m.ai.limit}`;
+      ai = aiStatusText(m.ai);
+      if (cfg) drawEmail(m.user);
     } catch (err) {
       if (!account.isLoggedIn()) return renderSettings();
       ai = `Serveur : ${err.message}`;
     }
     info.innerHTML = `${ai}<br>Dernière synchro : ${timeAgo(account.lastSyncAt())}${pending ? ` · ${pending} modification(s) en attente` : ''}${account.lastError ? `<br><span class="neg">${esc(account.lastError)}</span>` : ''}`;
+  };
+
+  // Adresse email : affichage, ajout (comptes créés avant les emails) ou changement.
+  const drawEmail = (u) => {
+    const eb = $('#emailBox', box);
+    if (!eb) return;
+    eb.innerHTML = `
+      ${u.email ? `<p class="small">📧 ${esc(u.email)}${u.emailVerified ? '' : ' <span class="badge warn">à confirmer</span>'}</p>`
+        : '<p class="small gem-hint">Ajoute ton adresse email : elle sert à récupérer ton compte si tu oublies ton mot de passe.</p>'}
+      <details class="sub" ${u.email ? '' : 'open'}>
+        <summary>${u.email ? 'Changer d’adresse email' : 'Ajouter mon email'}</summary>
+        <form class="form" id="emailForm">
+          <label>Email<input class="input" name="email" type="email" autocomplete="email" autocapitalize="none" required></label>
+          <label>Mot de passe<input class="input" name="password" type="password" autocomplete="current-password" required></label>
+          <button class="btn primary">Envoyer le lien de confirmation</button>
+        </form>
+      </details>`;
+    $('#emailForm', eb).onsubmit = async (e) => {
+      e.preventDefault();
+      const f = Object.fromEntries(new FormData(e.target));
+      try {
+        await account.changeEmail(f.email.trim(), f.password);
+        toast(`📧 Lien envoyé à ${f.email.trim()} : ouvre-le pour confirmer`, 'ok');
+        e.target.reset();
+      } catch (err) { toast(err.message, 'warn'); }
+    };
   };
   refreshInfo();
 
@@ -1429,7 +1513,106 @@ async function renderAccountBox() {
       toast(err.message, 'warn');
     }
   };
+  $('#delForm', box)?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    if (!confirm('Supprimer définitivement ton compte et toute ta collection en ligne ?')) return;
+    try {
+      await account.deleteAccount(new FormData(e.target).get('password'));
+      toast('Compte supprimé');
+      renderSettings();
+    } catch (err) { toast(err.message, 'warn'); }
+  });
+}
 
+/** « Scans IA aujourd'hui : 3 / 10 · 25 crédits · Pass Plus jusqu'au … ». */
+function aiStatusText(a) {
+  if (!a) return '';
+  const parts = [a.limit == null ? `Scans IA aujourd'hui : ${a.used} (illimité)` : `Scans IA aujourd'hui : ${a.used} / ${a.limit}`];
+  if (a.credits) parts.push(`${a.credits} crédit(s) de scan`);
+  if (a.planUntil) parts.push(`pass jusqu'au ${dateFr(a.planUntil)}`);
+  if (a.freePaused) parts.push('<span class="neg">scans gratuits en pause pour aujourd’hui</span>');
+  return parts.join(' · ');
+}
+
+// --- Liens reçus par email ---------------------------------------------------------------
+
+async function renderVerify(token) {
+  view.innerHTML = '<section class="page"><h1>Confirmation</h1><p class="muted">Vérification de ton adresse…</p></section>';
+  try {
+    const r = await account.verifyEmail(token);
+    toast(`Adresse confirmée ✓ Bienvenue ${r.user.username} !`, 'ok');
+    location.hash = '#/settings';
+  } catch (err) {
+    view.innerHTML = `<section class="page"><h1>Confirmation</h1><p class="neg">${esc(err.message)}</p><a class="btn primary" href="#/settings">Aller au compte</a></section>`;
+  }
+}
+
+function renderReset(token) {
+  view.innerHTML = `
+    <section class="page">
+      <h1>Nouveau mot de passe</h1>
+      <form class="card-panel form" id="resetForm">
+        <label>Nouveau mot de passe<input class="input" name="password" type="password" autocomplete="new-password" minlength="8" required></label>
+        <label>Confirme-le<input class="input" name="confirm" type="password" autocomplete="new-password" minlength="8" required></label>
+        <button class="btn primary">Enregistrer et me connecter</button>
+        <p class="small neg" id="resetErr"></p>
+      </form>
+    </section>`;
+  $('#resetForm').onsubmit = async (e) => {
+    e.preventDefault();
+    const f = Object.fromEntries(new FormData(e.target));
+    if (f.password !== f.confirm) { $('#resetErr').textContent = 'Les deux mots de passe sont différents'; return; }
+    try {
+      const r = await account.resetPassword(token, f.password);
+      toast(`Mot de passe changé ✓ Bienvenue ${r.user.username}`, 'ok');
+      location.hash = '#/settings';
+    } catch (err) { $('#resetErr').textContent = err.message; }
+  };
+}
+
+// --- Offres (plus de scans IA) ---------------------------------------------------------------
+
+async function renderOffers() {
+  const paid = /paid=1/.test(location.hash);
+  view.innerHTML = `
+    <section class="page">
+      <a class="btn small ghost reel-back" href="#/settings">← Réglages</a>
+      <h1>✨ Plus de scans IA</h1>
+      ${paid ? '<p class="badge ok">Merci ! Ton achat est pris en compte (quelques secondes peuvent être nécessaires).</p>' : ''}
+      <p class="muted small" id="offStatus">${account.isLoggedIn() ? 'Chargement…' : 'Connecte-toi pour voir tes scans.'}</p>
+      <div id="offList"><p class="muted">Chargement des offres…</p></div>
+      <p class="muted small">Sans IA, l'appli continue de lire les cartes avec la lecture classique (gratuite, illimitée).
+        Paiement sécurisé par Stripe : PokeCollec ne voit jamais ta carte bancaire.</p>
+      <div id="offHistory"></div>
+    </section>`;
+  const fmt = (o) => `${(o.priceCents / 100).toFixed(2).replace('.', ',')} ${o.currency === 'eur' ? '€' : o.currency.toUpperCase()}`;
+  try {
+    const [{ offers, payable }, me] = await Promise.all([account.offers(), account.isLoggedIn() ? account.me().catch(() => null) : null]);
+    if (me) $('#offStatus').innerHTML = aiStatusText(me.ai);
+    $('#offList').innerHTML = offers.length ? offers.map((o) => `
+      <div class="card-panel offer">
+        <div><b>${esc(o.name)}</b><p class="small muted">${esc(o.description)}</p></div>
+        <div class="offer-buy"><strong>${fmt(o)}</strong>
+          <button class="btn ${payable ? 'primary' : 'ghost'}" data-offer="${esc(o.id)}" ${payable && account.isLoggedIn() ? '' : 'disabled'}>${payable ? 'Choisir' : 'Bientôt'}</button></div>
+      </div>`).join('') : '<p class="muted">Aucune offre pour le moment.</p>';
+    $$('[data-offer]').forEach((b) => {
+      b.onclick = async () => {
+        b.disabled = true;
+        try {
+          const { url } = await account.checkout(b.dataset.offer);
+          location.href = url; // page de paiement Stripe
+        } catch (err) { toast(err.message, 'warn'); b.disabled = false; }
+      };
+    });
+    if (account.isLoggedIn()) {
+      const { payments } = await account.payments();
+      if (payments.length) {
+        $('#offHistory').innerHTML = `<h3>Mes achats</h3><ul class="small">${payments.map((p) => `<li>${dateFr(p.at)} · ${esc(p.name || '')} · ${p.status === 'manual' ? 'offert' : fmt({ priceCents: p.amountCents, currency: p.currency })}</li>`).join('')}</ul>`;
+      }
+    }
+  } catch (err) {
+    $('#offList').innerHTML = `<p class="neg">${esc(err.message)}</p>`;
+  }
 }
 
 // --- Séries : liste de toutes les extensions ------------------------------------------------
@@ -1721,7 +1904,9 @@ async function renderAdmin() {
 }
 
 function drawAdmin() {
-  const { settings: st, stats, users } = adminData;
+  const { settings: st, stats, users, offers = [] } = adminData;
+  const onprem = st.aiFreeGlobalDaily !== undefined; // serveur auto-hébergé (offres, plafonds, emails)
+  const euro = (c) => `${(c / 100).toFixed(2).replace('.', ',')} €`;
   view.innerHTML = `
     <section class="page">
       <a class="back" href="#/settings">‹ Réglages</a>
@@ -1732,11 +1917,18 @@ function drawAdmin() {
         <div><small>IA aujourd'hui</small><strong>${stats.aiToday}</strong><small>scans</small></div>
         <div><small>IA ce mois</small><strong>${stats.aiMonth}</strong><small>≈ ${money(stats.aiMonthCostEur)}</small></div>
       </div>
+      ${onprem ? `<div class="stats stats4">
+        <div><small>Nouveaux</small><strong>${stats.newUsersWeek}</strong><small>sur 7 jours</small></div>
+        <div><small>IA gratuite</small><strong>${stats.aiFreeToday}</strong><small>/ ${st.aiFreeGlobalDaily} auj.</small></div>
+        <div><small>IA totale</small><strong>${stats.aiToday}</strong><small>/ ${st.aiTotalGlobalDaily} auj.</small></div>
+        <div><small>Ventes</small><strong>${money(stats.revenueMonthEur)}</strong><small>ce mois</small></div>
+      </div>` : ''}
 
       <h3>Inscriptions et quotas</h3>
       <form class="card-panel form" id="admSettings">
         <label>Nouvelles inscriptions
           <select class="input" name="registration">
+            ${onprem ? `<option value="open" ${st.registration === 'open' ? 'selected' : ''}>Ouvertes à tous (email vérifié)</option>` : ''}
             <option value="invite" ${st.registration === 'invite' ? 'selected' : ''}>Ouvertes avec le code d'invitation</option>
             <option value="closed" ${st.registration === 'closed' ? 'selected' : ''}>Fermées</option>
           </select>
@@ -1753,8 +1945,24 @@ function drawAdmin() {
           <input class="input" name="aiDailyQuota" type="number" min="0" max="10000" value="${st.aiDailyQuota}" inputmode="numeric">
         </label>
         <p class="muted small">Les administrateurs n'ont pas de limite. Un quota personnalisé peut être réglé par compte.</p>
+        ${onprem ? `<label>Plafond global des scans gratuits par jour
+          <input class="input" name="aiFreeGlobalDaily" type="number" min="0" value="${st.aiFreeGlobalDaily}" inputmode="numeric"></label>
+        <p class="muted small">Au-delà, les scans gratuits passent en lecture classique pour tout le monde jusqu'au lendemain (les pass et crédits continuent).</p>
+        <label>Plafond absolu par jour (gratuits + payants)
+          <input class="input" name="aiTotalGlobalDaily" type="number" min="0" value="${st.aiTotalGlobalDaily}" inputmode="numeric"></label>
+        <p class="muted small">Coupe-circuit de la facture IA. 1 pré-grading compte pour 2 scans.</p>` : ''}
         <button class="btn primary">Enregistrer</button>
       </form>
+
+      ${onprem ? `<h3>Offres</h3>
+      <div class="card-panel">
+        ${offers.map((o) => `<button class="user-row ${o.active ? '' : 'off'}" data-offer="${esc(o.id)}">
+          <div class="user-main"><b>${esc(o.name)}</b> ${o.active ? '' : '<span class="badge warn">masquée</span>'}</div>
+          <small>${euro(o.priceCents)} · ${o.kind === 'pack' ? `${o.scans} crédits` : `${o.dailyQuota} scans/jour pendant ${o.days} j`}</small>
+        </button>`).join('')}
+        <button class="btn ghost wide" data-offer="">+ Nouvelle offre</button>
+        <p class="muted small">Paiement par Stripe (clé dans pokecollec.env). Sans clé, les offres s'affichent « bientôt » et tu peux en offrir depuis la fiche d'un compte.</p>
+      </div>` : ''}
 
       <h3>Comptes (${users.length})</h3>
       <input class="input" id="admQ" placeholder="Rechercher un pseudo…" value="${esc(adminFilter)}">
@@ -1768,7 +1976,8 @@ function drawAdmin() {
     e.preventDefault();
     const f = Object.fromEntries(new FormData(form));
     try {
-      adminData = await account.adminSettings({ registration: f.registration, inviteCode: f.inviteCode, aiDailyQuota: f.aiDailyQuota });
+      adminData = await account.adminSettings({ registration: f.registration, inviteCode: f.inviteCode, aiDailyQuota: f.aiDailyQuota,
+        ...(onprem ? { aiFreeGlobalDaily: f.aiFreeGlobalDaily, aiTotalGlobalDaily: f.aiTotalGlobalDaily } : {}) });
       toast('Réglages enregistrés ✓', 'ok');
       drawAdmin();
     } catch (err) {
@@ -1778,7 +1987,7 @@ function drawAdmin() {
 
   const drawUsers = () => {
     const q = adminFilter.trim().toLowerCase();
-    const list = users.filter((u) => !q || u.username.toLowerCase().includes(q));
+    const list = users.filter((u) => !q || u.username.toLowerCase().includes(q) || (u.email || '').toLowerCase().includes(q));
     $('#admUsers').innerHTML = list.map((u) => {
       const quota = u.isAdmin ? '∞' : (u.aiQuota ?? st.aiDailyQuota);
       return `<button class="user-row ${u.disabled ? 'off' : ''}" data-user="${esc(u.username)}">
@@ -1787,7 +1996,11 @@ function drawAdmin() {
           ${u.isAdmin ? '<span class="badge ok">admin</span>' : ''}
           ${u.disabled ? '<span class="badge warn">désactivé</span>' : ''}
           ${u.aiQuota != null && !u.isAdmin ? '<span class="badge">quota perso</span>' : ''}
+          ${u.plan && u.plan !== 'free' ? '<span class="badge ok">pass</span>' : ''}
+          ${u.credits ? `<span class="badge">${u.credits} crédits</span>` : ''}
+          ${u.email && !u.emailVerified ? '<span class="badge warn">email non confirmé</span>' : ''}
         </div>
+        ${u.email ? `<small class="muted">${esc(u.email)}</small>` : ''}
         <small>${u.qty} carte(s) · ${money(u.valueEur)} · IA ${u.aiToday}/${quota} auj., ${u.aiMonth} ce mois</small>
         <small class="muted">${u.lastSeen ? `Vu ${timeAgo(u.lastSeen)}` : 'Jamais connecté depuis'} · inscrit le ${dateFr(u.createdAt)}</small>
       </button>`;
@@ -1795,7 +2008,64 @@ function drawAdmin() {
     $$('#admUsers .user-row').forEach((b) => { b.onclick = () => showAdminUser(b.dataset.user); });
   };
   drawUsers();
-  $('#admQ').oninput = (e) => { adminFilter = e.target.value; drawUsers(); };
+  // Serveur auto-hébergé : au-delà de 100 comptes, la recherche se fait côté serveur.
+  let searchTimer;
+  $('#admQ').oninput = (e) => {
+    adminFilter = e.target.value;
+    drawUsers();
+    if (!onprem) return;
+    clearTimeout(searchTimer);
+    searchTimer = setTimeout(async () => {
+      try {
+        adminData = await account.adminOverview(adminFilter.trim());
+        const pos = e.target.selectionStart;
+        drawAdmin();
+        $('#admQ').focus();
+        $('#admQ').setSelectionRange(pos, pos);
+      } catch (err) { toast(err.message, 'warn'); }
+    }, 400);
+  };
+  $$('[data-offer]').forEach((b) => { b.onclick = () => showAdminOffer(offers.find((o) => o.id === b.dataset.offer)); });
+}
+
+function showAdminOffer(o) {
+  const isNew = !o;
+  o ||= { id: '', kind: 'pack', name: '', description: '', scans: 100, dailyQuota: 100, days: 30, priceCents: 199, active: true };
+  const body = openSheet(`
+    <h2>${isNew ? 'Nouvelle offre' : esc(o.name)}</h2>
+    <form class="form" id="offForm">
+      <label>Identifiant<input class="input" name="id" value="${esc(o.id)}" ${isNew ? '' : 'readonly'} pattern="[a-z0-9-]{2,40}" required placeholder="ex. pack-1000"></label>
+      <label>Type<select class="input" name="kind">
+        <option value="pack" ${o.kind === 'pack' ? 'selected' : ''}>Pack de scans (crédits sans limite de durée)</option>
+        <option value="pass" ${o.kind === 'pass' ? 'selected' : ''}>Pass (scans par jour pendant une durée)</option>
+      </select></label>
+      <label>Nom<input class="input" name="name" value="${esc(o.name)}" required maxlength="80"></label>
+      <label>Description<input class="input" name="description" value="${esc(o.description)}" maxlength="200"></label>
+      <label class="pk-pack">Scans ajoutés<input class="input" name="scans" type="number" min="1" value="${o.scans || 100}"></label>
+      <label class="pk-pass">Scans par jour<input class="input" name="dailyQuota" type="number" min="1" value="${o.dailyQuota || 100}"></label>
+      <label class="pk-pass">Durée (jours)<input class="input" name="days" type="number" min="1" value="${o.days || 30}"></label>
+      <label>Prix TTC (€)<input class="input" name="price" type="number" min="0.5" step="0.01" value="${(o.priceCents / 100).toFixed(2)}" required></label>
+      <label class="check"><input type="checkbox" name="active" ${o.active ? 'checked' : ''}> Proposée aux utilisateurs</label>
+      <button class="btn primary">Enregistrer</button>
+    </form>`);
+  const form = $('#offForm', body);
+  const sync = () => {
+    const pass = form.kind.value === 'pass';
+    $$('.pk-pack', body).forEach((l) => { l.hidden = pass; });
+    $$('.pk-pass', body).forEach((l) => { l.hidden = !pass; });
+  };
+  form.kind.onchange = sync;
+  sync();
+  form.onsubmit = async (e) => {
+    e.preventDefault();
+    const f = Object.fromEntries(new FormData(form));
+    try {
+      adminData = await account.adminOffer({ ...f, priceCents: Math.round(parseFloat(f.price) * 100), active: !!f.active });
+      toast('Offre enregistrée ✓', 'ok');
+      closeSheet();
+      drawAdmin();
+    } catch (err) { toast(err.message, 'warn'); }
+  };
 }
 
 function showAdminUser(username) {
@@ -1806,6 +2076,8 @@ function showAdminUser(username) {
   const body = openSheet(`
     <h2>${esc(u.username)} ${u.isAdmin ? '<span class="badge ok">admin</span>' : ''}${u.disabled ? '<span class="badge warn">désactivé</span>' : ''}</h2>
     <p class="muted small">Inscrit le ${dateFr(u.createdAt)} · ${u.lastSeen ? `vu ${timeAgo(u.lastSeen)}` : 'pas d\'activité récente'} · ${u.sessions} appareil(s) connecté(s)</p>
+    ${u.email !== undefined ? `<p class="small">📧 ${u.email ? esc(u.email) : '<span class="muted">pas d’adresse email</span>'}
+      ${u.email && !u.emailVerified ? ' <span class="badge warn">non confirmée</span> <button type="button" class="btn small ghost" data-act="verify-email">Marquer confirmée</button>' : ''}</p>` : ''}
     <div class="stats">
       <div><small>Cartes</small><strong>${u.qty}</strong><small>${u.cards} différentes</small></div>
       <div><small>Valeur</small><strong>${money(u.valueEur)}</strong></div>
@@ -1831,7 +2103,22 @@ function showAdminUser(username) {
         <button class="btn ghost small">Enregistrer</button>
       </div>
       <p class="muted small">Scans par jour. Vide = quota par défaut, 0 = pas d'IA.</p>
-    </form>`}
+    </form>
+    ${u.credits !== undefined ? `
+    <p class="small">${u.credits} crédit(s) de scan${u.planUntil ? ` · pass actif jusqu'au ${dateFr(u.planUntil)}` : ''}</p>
+    <form class="form" id="admCredits">
+      <div class="input-row">
+        <input class="input" name="credits" type="number" min="-100000" max="100000" placeholder="ex. 50 (ou -10)" inputmode="numeric" required>
+        <button class="btn ghost small">Ajouter des crédits</button>
+      </div>
+    </form>
+    <form class="form" id="admGrant">
+      <div class="input-row">
+        <select class="input" name="offer">${(adminData.offers || []).map((o) => `<option value="${esc(o.id)}">${esc(o.name)}</option>`).join('')}</select>
+        <button class="btn ghost small">Offrir</button>
+      </div>
+      ${u.planUntil ? '<button type="button" class="btn small ghost" data-act="end-plan">Arrêter le pass</button>' : ''}
+    </form>` : ''}`}
 
     <h3>Compte</h3>
     <div class="admin-actions">
@@ -1846,7 +2133,7 @@ function showAdminUser(username) {
     try {
       const res = await account.adminUser(u.username, action, extra);
       toast(`${res.message} ✓`, 'ok');
-      adminData = await account.adminOverview();
+      adminData = await account.adminOverview(adminFilter.trim());
       drawAdmin();
       return res;
     } catch (err) {
@@ -1871,6 +2158,16 @@ function showAdminUser(username) {
     if (await run('set-quota', { quota: e.target.quota.value })) showAdminUser(u.username);
   });
   $('#admCards', body).onclick = () => showAdminCards(u.username);
+  $('#admCredits', body)?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    if (await run('add-credits', { credits: e.target.credits.value })) showAdminUser(u.username);
+  });
+  $('#admGrant', body)?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const name = e.target.offer.selectedOptions[0]?.textContent;
+    if (!confirm(`Offrir « ${name} » à ${u.username} ?`)) return;
+    if (await run('grant-offer', { offer: e.target.offer.value })) showAdminUser(u.username);
+  });
   $$('[data-act]', body).forEach((b) => {
     b.onclick = async () => {
       const act = b.dataset.act;
@@ -1885,6 +2182,8 @@ function showAdminUser(username) {
         'set-admin': value ? `Donner les droits administrateur à ${u.username} ?` : `Retirer les droits administrateur de ${u.username} ?`,
         'logout-all': `Déconnecter ${u.username} de tous ses appareils ?`,
         'set-disabled': value ? `Désactiver ${u.username} ? Il ne pourra plus se connecter (sa collection est conservée).` : `Réactiver ${u.username} ?`,
+        'end-plan': `Arrêter le pass de ${u.username} ?`,
+        'verify-email': `Marquer l'adresse de ${u.username} comme confirmée ?`,
       };
       if (!confirm(labels[act])) return;
       if (await run(act, { value })) showAdminUser(u.username);

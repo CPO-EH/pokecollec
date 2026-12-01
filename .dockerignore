@@ -1,0 +1,10 @@
+.git
+.claude
+.wrangler
+**/node_modules
+worker
+server/test
+server/data
+*.env
+d1-export*.json
+deploy

@@ -1,0 +1,42 @@
+# PokeCollec — déploiement prod, Docker ROOTLESS sous l'utilisateur dédié `pokecollec`
+# (même modèle que lumi / remind / advisor).
+# Port hôte 3004 (lumi:3000, remind:3002, advisor:3003, pokecollec:3004) → joignable par HAProxy.
+# PostgreSQL : le serveur mutualisé, publié sur la loopback de l'hôte (host.docker.internal).
+# Photos : stockage compatible S3 (MinIO existant, Cloudflare R2, OVH, Scaleway…) ou, à défaut,
+# le volume ci-dessous (STORAGE_DRIVER=fs) — voir deploy/README.md.
+name: pokecollec
+
+services:
+  pokecollec:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: pokecollec:latest
+    container_name: pokecollec${POKECOLLEC_INSTANCE:-}
+    restart: unless-stopped
+    env_file:
+      - ./pokecollec.env
+    ports:
+      # 2e instance (validation ou montée en charge) : POKECOLLEC_PUBLISH=3005 POKECOLLEC_INSTANCE=-2
+      - "${POKECOLLEC_PUBLISH:-3004}:3004"
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    volumes:
+      # Import (d1-export.json) et photos si STORAGE_DRIVER=fs (partagé entre les instances du même hôte).
+      - pokecollec-data:/app/data
+    read_only: true
+    tmpfs:
+      - /tmp
+    security_opt:
+      - no-new-privileges:true
+    deploy:
+      resources:
+        limits:
+          memory: 512m
+    logging:
+      driver: json-file
+      options: { max-size: "10m", max-file: "5" }
+
+volumes:
+  pokecollec-data:
+    name: pokecollec-data

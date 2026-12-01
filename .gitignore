@@ -1,3 +1,5 @@
 .claude/
 .wrangler/
 worker/.wrangler/
+pokecollec.env
+d1-export*.json

@@ -3,8 +3,12 @@
 // connecté sont mis en file d'attente puis envoyés au serveur dès que possible.
 import * as db from './db.js';
 
-const K = { session: 'pokecollec.session', outbox: 'pokecollec.outbox', lastSync: 'pokecollec.lastSync', owner: 'pokecollec.owner' };
-export const DEFAULT_SERVER = 'https://pokecollec-ia.cpineiro.workers.dev';
+// lastSync = curseur du serveur (date pour l'ancien relais, numéro pour le serveur auto-hébergé) ; syncedAt = heure de la dernière synchro réussie.
+const K = { session: 'pokecollec.session', outbox: 'pokecollec.outbox', lastSync: 'pokecollec.lastSync', syncedAt: 'pokecollec.syncedAt', owner: 'pokecollec.owner' };
+// Appli servie par le serveur PokeCollec (auto-hébergé) : l'API est à la même adresse.
+// Sur GitHub Pages (ancienne version) : relais Cloudflare.
+const LEGACY_SERVER = 'https://pokecollec-ia.cpineiro.workers.dev';
+export const DEFAULT_SERVER = /\.github\.io$/.test(location.hostname) ? LEGACY_SERVER : location.origin;
 
 const load = (k, d) => { try { return JSON.parse(localStorage.getItem(k)) ?? d; } catch { return d; } };
 const save = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch { /* stockage indisponible */ } };
@@ -39,13 +43,16 @@ export async function api(path, { method = 'GET', body, timeout = 20000 } = {}) 
   }
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
+    if (res.status === 404 && data.error === 'not_found' && path.startsWith('/config')) return null;
     // Session expirée ou révoquée : on se déconnecte localement, sans effacer les données.
     if (res.status === 401 && s?.token && path !== '/auth/login') {
       drop(K.session);
       emit('session', null);
       emit('expired');
     }
-    throw new ApiError(res.status, data.error, data.message || `Erreur ${res.status}`);
+    const e = new ApiError(res.status, data.error, data.message || `Erreur ${res.status}`);
+    e.data = data;
+    throw e;
   }
   return data;
 }
@@ -76,15 +83,51 @@ export async function unownedLocalCount() {
   return load(K.owner, '') ? 0 : (await db.getAll()).length;
 }
 
-export async function register(username, password, invite, opts) {
-  const data = await api('/auth/register', { method: 'POST', body: { username, password, invite } });
+/** Inscription : renvoie { pending, email } si l'adresse doit d'abord être confirmée. */
+export async function register({ username, email, password, invite }, opts) {
+  const data = await api('/auth/register', { method: 'POST', body: { username, email, password, invite } });
+  if (data.pending) return data;
+  await startSession(data, opts);
+  return data;
+}
+
+/** Connexion avec le pseudo ou l'adresse email. */
+export async function login(login, password, opts) {
+  const data = await api('/auth/login', { method: 'POST', body: { login, username: login, password } });
   await startSession(data, opts);
 }
 
-export async function login(username, password, opts) {
-  const data = await api('/auth/login', { method: 'POST', body: { username, password } });
-  await startSession(data, opts);
+// Liens reçus par email : confirmation d'adresse, nouveau mot de passe (connectent directement).
+export async function verifyEmail(token) {
+  const data = await api('/auth/verify', { method: 'POST', body: { token } });
+  if (session()?.username?.toLowerCase() === data.user.username.toLowerCase()) return data; // changement d'adresse, déjà connecté
+  await startSession(data, { keepLocal: true });
+  return data;
 }
+export async function resetPassword(token, password) {
+  const data = await api('/auth/reset', { method: 'POST', body: { token, password } });
+  await startSession(data, { keepLocal: true });
+  return data;
+}
+export const forgotPassword = (email) => api('/auth/forgot', { method: 'POST', body: { email } });
+export const resendVerification = (login) => api('/auth/resend', { method: 'POST', body: { login } });
+export const changeEmail = (email, password) => api('/auth/email', { method: 'POST', body: { email, password } });
+export async function deleteAccount(password) {
+  await api('/me/delete', { method: 'POST', body: { password } });
+  drop(K.session); drop(K.outbox); drop(K.lastSync); save(K.owner, '');
+  await db.clear();
+  emit('session', null);
+}
+
+/** Capacités du serveur (null = ancien relais Cloudflare : pseudo + code d'invitation, pas d'offres). */
+let configCache = null;
+export async function serverConfig() {
+  configCache ??= api('/config').catch(() => null);
+  return configCache;
+}
+export const offers = () => api('/billing/offers');
+export const checkout = (offer) => api('/billing/checkout', { method: 'POST', body: { offer } });
+export const payments = () => api('/billing/history');
 
 export async function logout() {
   await sync().catch(() => {});
@@ -100,7 +143,8 @@ export async function logout() {
 export const me = () => api('/me');
 export const changePassword = (oldPassword, newPassword) => api('/auth/password', { method: 'POST', body: { oldPassword, newPassword } });
 // Administration
-export const adminOverview = () => api('/admin/overview');
+export const adminOverview = (q = '') => api(`/admin/overview${q ? `?q=${encodeURIComponent(q)}` : ''}`);
+export const adminOffer = (offer) => api('/admin/offer', { method: 'POST', body: offer });
 export const adminSettings = (values) => api('/admin/settings', { method: 'POST', body: values });
 export const adminUser = (username, action, extra = {}) => api('/admin/user', { method: 'POST', body: { username, action, ...extra } });
 
@@ -195,6 +239,7 @@ async function doSync() {
       save(K.lastSync, since);
     } while (ops.length);
     lastError = '';
+    save(K.syncedAt, new Date().toISOString());
     emit('syncstate', 'ok');
   } catch (err) {
     lastError = err.message;
@@ -205,7 +250,7 @@ async function doSync() {
   return changed;
 }
 
-export const lastSyncAt = () => load(K.lastSync, '');
+export const lastSyncAt = () => load(K.syncedAt, '');
 
 // Synchronise au démarrage, au retour du réseau et quand l'appli revient au premier plan.
 window.addEventListener('online', () => scheduleSync(500));

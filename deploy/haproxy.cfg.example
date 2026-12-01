@@ -1,0 +1,21 @@
+# PokeCollec derrière HAProxy — blocs à ajouter à ta configuration existante.
+# Hypothèse : un frontend HTTPS déjà en place (certificat d'origine Cloudflare), qui aiguille par nom d'hôte.
+
+frontend https_in
+    # … ta configuration actuelle (bind :443 ssl crt …) …
+    acl host_pokecollec hdr(host) -i pokecollec.example.fr
+    use_backend be_pokecollec if host_pokecollec
+
+backend be_pokecollec
+    mode http
+    balance leastconn
+    option httpchk GET /healthz
+    http-check expect status 200
+    option forwardfor                     # adresse réelle du client (limitation des essais par IP)
+    http-request set-header X-Forwarded-Proto https
+    # Derrière Cloudflare : l'IP du visiteur est dans CF-Connecting-IP.
+    http-request set-header X-Forwarded-For %[req.hdr(CF-Connecting-IP)] if { req.hdr(CF-Connecting-IP) -m found }
+    timeout server 120s                   # analyse IA (pré-grading) : jusqu'à ~60 s
+    # Une instance ; décommenter la 2e pour répartir la charge (POKECOLLEC_PUBLISH=3005).
+    server pokecollec1 127.0.0.1:3004 check inter 10s fall 3 rise 2
+    # server pokecollec2 127.0.0.1:3005 check inter 10s fall 3 rise 2

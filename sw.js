@@ -1,5 +1,5 @@
 // Service worker : app shell hors-ligne + cache des images et réponses API.
-const VERSION = 'v31';
+const VERSION = 'v32';
 const SHELL = `shell-${VERSION}`;
 const RUNTIME = `runtime-${VERSION}`;
 const SHELL_FILES = [
@@ -35,8 +35,15 @@ self.addEventListener('fetch', (e) => {
     e.respondWith(networkFirst(req));
     return;
   }
-  // App shell : réseau d'abord pour avoir les mises à jour, cache hors-ligne.
   if (url.origin === self.location.origin) {
+    // API du serveur auto-hébergé : jamais en cache (données de compte, réponses personnelles).
+    if (/^\/(api\/|auth\/|me(\/|$)|sync$|identify$|admin\/|billing\/|config$|healthz$)/.test(url.pathname)) return;
+    // Photos des cartes rangées sur le serveur : noms uniques, jamais modifiées → cache d'abord.
+    if (url.pathname.startsWith('/photos/')) {
+      e.respondWith(cacheFirst(req));
+      return;
+    }
+    // App shell : réseau d'abord pour avoir les mises à jour, cache hors-ligne.
     e.respondWith(networkFirst(req, SHELL));
   }
 });
