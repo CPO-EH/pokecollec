@@ -122,7 +122,8 @@ export async function identify({ lang, name, number, total }) {
   const setIds = new Set(sets.map((s) => s.id));
   let results = [];
 
-  // 1) Recherche par nom (nom complet, mots les plus longs, puis sans la dernière lettre souvent mal lue).
+  // 1) Recherche par nom (nom complet, mots les plus longs, puis sans la dernière lettre souvent mal lue),
+  //    avec les deux formes d'apostrophe (la base écrit « Feunard d’Alola »).
   const tries = [];
   if (name && name.trim().length >= 3) {
     const full = name.trim();
@@ -130,31 +131,38 @@ export async function identify({ lang, name, number, total }) {
     tries.push(full, ...words.filter((w) => w !== full));
     words.filter((w) => w.length >= 5).forEach((w) => tries.push(w.slice(0, -1)));
   }
-  for (const q of [...new Set(tries)]) {
-    let found = await searchCards(lang, q).catch(() => []);
-    if (raw) found = found.filter(numOk);
+  const variants = tries.flatMap((q) => [q, q.replace(/'/g, '’'), q.replace(/’/g, "'")]);
+  let named = []; // cartes portant ce nom (sans tenir compte du numéro)
+  for (const q of [...new Set(variants)]) {
+    const found = await searchCards(lang, q).catch(() => []);
+    if (found.length && !named.length) named = found;
+    // Un mot isolé (« Alola ») ne suffit pas : le nom doit vraiment ressembler à celui lu.
+    let exact = (raw ? found.filter(numOk) : found).filter((c) => !name || similarity(c.name, name) >= 0.6);
     if (setIds.size) {
-      const inSet = found.filter((c) => setIds.has(setIdOf(c.id)));
-      if (inSet.length || raw) found = inSet.length ? inSet : found;
+      const inSet = exact.filter((c) => setIds.has(setIdOf(c.id)));
+      if (inSet.length || raw) exact = inSet.length ? inSet : exact;
     }
-    if (found.length) { results = found; break; }
+    if (exact.length) { results = exact; break; }
   }
 
-  // 2) Sinon : parcours des extensions dont le total correspond, carte n° N.
-  if (!results.length && n != null && sets.length) {
-    const details = await Promise.all(sets.slice(0, 15).map((s) => getSet(lang, s.id).catch(() => null)));
-    for (const d of details) {
-      for (const c of d?.cards || []) if (sameNumber(c.localId, n)) results.push(c);
+  // 2) Nom et numéro ne concordent pas (l'un des deux est mal lu) : on propose
+  //    les cartes du bon nom dans la bonne série ET la carte n° N de cette série.
+  if (!results.length) {
+    const candidates = [];
+    if (named.length && setIds.size) candidates.push(...named.filter((c) => setIds.has(setIdOf(c.id))));
+    if (n != null && sets.length) {
+      const details = await Promise.all(sets.slice(0, 15).map((s) => getSet(lang, s.id).catch(() => null)));
+      for (const d of details) for (const c of d?.cards || []) if (sameNumber(c.localId, n)) candidates.push(c);
     }
+    // 3) Sinon : toutes les cartes portant ce nom, à choisir.
+    if (!candidates.length) candidates.push(...named);
+    const seen = new Set();
+    results = candidates.filter((c) => !seen.has(c.id) && seen.add(c.id));
   }
 
-  // 3) Numéro introuvable (mal lu ?) : toutes les cartes portant ce nom, à choisir.
-  if (!results.length && raw && name && name.trim().length >= 3) {
-    results = await searchCards(lang, name.trim()).catch(() => []);
-  }
-
-  // Tri : nom le plus proche, puis extension la plus récente.
-  const score = (c) => (name ? similarity(c.name, name) : 0) + eraRank(setIdOf(c.id)) / 1000;
+  // Tri : nom le plus proche d'abord (le nom est plus fiable que le numéro), puis numéro et série, puis récence.
+  const score = (c) => (name ? similarity(c.name, name) : 0) +
+    (raw && numOk(c) ? 0.3 : 0) + (setIds.has(setIdOf(c.id)) ? 0.2 : 0) + eraRank(setIdOf(c.id)) / 1000;
   results.sort((a, b) => score(b) - score(a));
   return results.slice(0, 40);
 }
