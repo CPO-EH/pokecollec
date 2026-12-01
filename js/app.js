@@ -2092,8 +2092,22 @@ function bindServices() {
   $$('[data-test]', form).forEach((b) => {
     b.onclick = async () => {
       b.disabled = true;
-      try { toast((await account.adminTest(b.dataset.test)).message, 'ok'); } catch (err) { toast(err.message, 'warn'); }
-      b.disabled = false;
+      const what = b.dataset.test;
+      try {
+        // Ce qui vient d'être saisi est enregistré d'abord : on teste toujours la clé affichée.
+        const f = Object.fromEntries(new FormData(form));
+        const fields = what === 'anthropic' ? ['anthropicKey'] : ['mailjetKey', 'mailjetSecret', 'mailFrom'];
+        const values = Object.fromEntries(fields.filter((k) => f[k]?.trim()).map((k) => [k, f[k].trim()]));
+        if (Object.keys(values).some((k) => k !== 'mailFrom') || (values.mailFrom && values.mailFrom !== adminData.services.mailFrom)) {
+          adminData = await account.adminServices(values);
+        }
+        const res = await account.adminTest(what);
+        drawAdmin();
+        toast(res.message, 'ok');
+      } catch (err) {
+        toast(err.message, 'warn');
+        b.disabled = false;
+      }
     };
   });
 }

@@ -189,7 +189,7 @@ export async function testService(user, { what }) {
   requireAdmin(user);
   if (what === 'anthropic') {
     const apiKey = await secrets.getSecret('anthropic_key');
-    if (!apiKey) throw new HttpError(400, 'ai_off', 'Aucune clé Anthropic enregistrée');
+    if (!apiKey) throw new HttpError(400, 'ai_off', 'Aucune clé Anthropic enregistrée : colle-la dans le champ puis « Tester la clé » ou « Enregistrer »');
     try {
       await new Anthropic({ apiKey, authToken: null, maxRetries: 0, timeout: 15000 }).models.retrieve('claude-haiku-5-5');
       return { ok: true, message: 'Clé Anthropic valide ✓' };
