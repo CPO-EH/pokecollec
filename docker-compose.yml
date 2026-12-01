@@ -32,7 +32,7 @@ services:
     deploy:
       resources:
         limits:
-          memory: 512m
+          memory: 384m   # serveur actuel : 2 Go de RAM partagés avec lumi, advisor et pg-shared
     logging:
       driver: json-file
       options: { max-size: "10m", max-file: "5" }
