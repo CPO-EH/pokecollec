@@ -161,12 +161,14 @@ function profiles(cnv, x0 = 0, y0 = 0, w = cnv.width, h = cnv.height) {
  * Cherche le bord de la carte (fond → carte) puis la fin de la bordure (bordure → cadre),
  * sur l'image de travail, puis affine chaque ligne en pleine résolution. Renvoie les 8 lignes (px de `work`).
  */
-export function detectBox(work, full = null, k = 1) {
+export function detectBox(work, full = null, k = 1, outer = null) {
   const W = work.width, H = work.height;
   let { px, py } = profiles(work);
   px = smooth(px, 1); py = smooth(py, 1);
-  const oL = firstPeak(px, 1, W * 0.3, 0.45), oR = firstPeak(px, W - 2, W * 0.7, 0.45);
-  const oT = firstPeak(py, 1, H * 0.3, 0.45), oB = firstPeak(py, H - 2, H * 0.7, 0.45);
+  // Bords connus (photo redressée) : on cherche le contour le plus net tout près ; sinon depuis les bords de l'image.
+  const near = (a, v) => argmax(a, v - 5, v + 5);
+  const oL = outer ? near(px, outer.oL) : firstPeak(px, 1, W * 0.3, 0.45), oR = outer ? near(px, outer.oR) : firstPeak(px, W - 2, W * 0.7, 0.45);
+  const oT = outer ? near(py, outer.oT) : firstPeak(py, 1, H * 0.3, 0.45), oB = outer ? near(py, outer.oB) : firstPeak(py, H - 2, H * 0.7, 0.45);
   const cw = oR - oL, ch = oB - oT;
   // La bordure d'une carte fait environ 3 à 5 % de sa largeur : premier contour net après le bord.
   const iL = firstPeak(px, oL + cw * 0.012, oL + cw * 0.11, 0.3);
@@ -192,6 +194,128 @@ function refine(box, full, k) {
     const c = box[n] / k - off;
     box[n] = (argmax(a, c - r, c + r) + off) * k;
   }
+}
+
+// --- Redressement : 4 coins de la carte, puis correction de perspective -----------------
+
+const MIN_EDGE = 60; // contraste minimal d'un vrai bord (somme RGB sur 3 lignes)
+const EDGE_FRAC = 0.2; // seuil bas : le bord fond → bordure est parfois moins marqué que le dessin (carte jaune sur fond clair)
+
+/** Points du bord de la carte, ligne par ligne (gauche/droite) et colonne par colonne (haut/bas). */
+function edgePoints(work) {
+  const W = work.width, H = work.height;
+  const d = work.getContext('2d', { willReadFrequently: true }).getImageData(0, 0, W, H).data;
+  const at = (x, y) => (y * W + x) * 4;
+  const diff = (i, j) => Math.abs(d[i] - d[j]) + Math.abs(d[i + 1] - d[j + 1]) + Math.abs(d[i + 2] - d[j + 2]);
+  const pts = { L: [], R: [], T: [], B: [] };
+  for (let y = Math.floor(H * 0.2); y < H * 0.8; y += Math.max(2, Math.floor(H / 70))) {
+    const a = new Float32Array(W);
+    for (let dy = -1; dy <= 1; dy++) for (let x = 1; x < W - 1; x++) a[x] += diff(at(x + 1, y + dy), at(x - 1, y + dy));
+    const s = smooth(a, 1);
+    const l = firstPeak(s, 1, W * 0.45, EDGE_FRAC), r = firstPeak(s, W - 2, W * 0.55, EDGE_FRAC);
+    if (s[l] >= MIN_EDGE) pts.L.push([l, y]);
+    if (s[r] >= MIN_EDGE) pts.R.push([r, y]);
+  }
+  for (let x = Math.floor(W * 0.2); x < W * 0.8; x += Math.max(2, Math.floor(W / 50))) {
+    const a = new Float32Array(H);
+    for (let dx = -1; dx <= 1; dx++) for (let y = 1; y < H - 1; y++) a[y] += diff(at(x + dx, y + 1), at(x + dx, y - 1));
+    const s = smooth(a, 1);
+    const t = firstPeak(s, 1, H * 0.45, EDGE_FRAC), b = firstPeak(s, H - 2, H * 0.55, EDGE_FRAC);
+    if (s[t] >= MIN_EDGE) pts.T.push([x, t]);
+    if (s[b] >= MIN_EDGE) pts.B.push([x, b]);
+  }
+  return pts;
+}
+
+/** Droite robuste u = a·v + b (moindres carrés, en écartant les points aberrants). */
+function fitLine(pairs) {
+  let pts = pairs;
+  let a = 0, b = 0;
+  for (let it = 0; it < 4 && pts.length >= 3; it++) {
+    const n = pts.length;
+    const sv = pts.reduce((s, p) => s + p[1], 0), su = pts.reduce((s, p) => s + p[0], 0);
+    const svv = pts.reduce((s, p) => s + p[1] * p[1], 0), suv = pts.reduce((s, p) => s + p[0] * p[1], 0);
+    const den = n * svv - sv * sv;
+    a = den ? (n * suv - sv * su) / den : 0;
+    b = (su - a * sv) / n;
+    const res = pairs.map((p) => Math.abs(p[0] - (a * p[1] + b)));
+    const med = [...res].sort((x, y) => x - y)[Math.floor(res.length / 2)];
+    pts = pairs.filter((_, i) => res[i] <= Math.max(1.5, med * 2.5));
+  }
+  return { a, b, n: pts.length };
+}
+
+/** Coins (haut-gauche, haut-droit, bas-droit, bas-gauche) de la carte sur l'image de travail, ou null. */
+export function detectQuad(work) {
+  const p = edgePoints(work);
+  const L = fitLine(p.L), R = fitLine(p.R); // x = a·y + b
+  const T = fitLine(p.T.map(([x, y]) => [y, x])), B = fitLine(p.B.map(([x, y]) => [y, x])); // y = a·x + b
+  const meet = (v, h) => { const x = (v.a * h.b + v.b) / (1 - v.a * h.a); return [x, h.a * x + h.b]; };
+  const q = [meet(L, T), meet(R, T), meet(R, B), meet(L, B)];
+  // Contrôles : assez de points alignés, carte assez grande, proportions plausibles.
+  const W = work.width, H = work.height;
+  const dist = (u, v) => Math.hypot(u[0] - v[0], u[1] - v[1]);
+  const w = (dist(q[0], q[1]) + dist(q[3], q[2])) / 2, h = (dist(q[0], q[3]) + dist(q[1], q[2])) / 2;
+  const rows = Math.floor(H * 0.6 / Math.max(2, Math.floor(H / 70))), cols = Math.floor(W * 0.6 / Math.max(2, Math.floor(W / 50)));
+  const ok = [L, R].every((l) => l.n >= rows * 0.4) && [T, B].every((l) => l.n >= cols * 0.4)
+    && q.every(([x, y]) => x > -W * 0.05 && x < W * 1.05 && y > -H * 0.05 && y < H * 1.05)
+    && w > W * 0.3 && h > H * 0.3 && w / h > 0.55 && w / h < 0.9;
+  return ok ? q : null;
+}
+
+/** Homographie qui envoie les 4 points `from` sur les 4 points `to` (matrice 3×3 à plat). */
+function homography(from, to) {
+  const A = [], bv = [];
+  for (let i = 0; i < 4; i++) {
+    const [x, y] = from[i], [u, v] = to[i];
+    A.push([x, y, 1, 0, 0, 0, -u * x, -u * y]); bv.push(u);
+    A.push([0, 0, 0, x, y, 1, -v * x, -v * y]); bv.push(v);
+  }
+  // Élimination de Gauss avec pivot.
+  for (let c = 0; c < 8; c++) {
+    let p = c;
+    for (let r = c + 1; r < 8; r++) if (Math.abs(A[r][c]) > Math.abs(A[p][c])) p = r;
+    [A[c], A[p]] = [A[p], A[c]]; [bv[c], bv[p]] = [bv[p], bv[c]];
+    for (let r = 0; r < 8; r++) {
+      if (r === c) continue;
+      const f = A[r][c] / A[c][c];
+      for (let k = c; k < 8; k++) A[r][k] -= f * A[c][k];
+      bv[r] -= f * bv[c];
+    }
+  }
+  return [...bv.map((x, i) => x / A[i][i]), 1];
+}
+
+export const CARD_W = 1000, CARD_H = Math.round(1000 * 88 / 63), CARD_PAD = 36;
+
+/** Image redressée : la carte (coins `quad`, en px de `src`) remise à plat au format 63×88, avec une marge de fond. */
+export function rectify(src, quad) {
+  const OW = CARD_W + 2 * CARD_PAD, OH = CARD_H + 2 * CARD_PAD;
+  const dst = [[CARD_PAD, CARD_PAD], [CARD_PAD + CARD_W, CARD_PAD], [CARD_PAD + CARD_W, CARD_PAD + CARD_H], [CARD_PAD, CARD_PAD + CARD_H]];
+  const m = homography(dst, quad); // sortie → photo
+  const sw = src.width, sh = src.height;
+  const sd = src.getContext('2d', { willReadFrequently: true }).getImageData(0, 0, sw, sh).data;
+  const out = document.createElement('canvas');
+  out.width = OW; out.height = OH;
+  const octx = out.getContext('2d');
+  const img = octx.createImageData(OW, OH);
+  const od = img.data;
+  for (let v = 0; v < OH; v++) {
+    for (let u = 0; u < OW; u++) {
+      const z = m[6] * u + m[7] * v + 1;
+      const x = (m[0] * u + m[1] * v + m[2]) / z, y = (m[3] * u + m[4] * v + m[5]) / z;
+      const o = (v * OW + u) * 4;
+      od[o + 3] = 255;
+      if (x < 0 || y < 0 || x >= sw - 1 || y >= sh - 1) continue;
+      const x0 = x | 0, y0 = y | 0, fx = x - x0, fy = y - y0;
+      const i00 = (y0 * sw + x0) * 4, i10 = i00 + 4, i01 = i00 + sw * 4, i11 = i01 + 4;
+      for (let c = 0; c < 3; c++) {
+        od[o + c] = (sd[i00 + c] * (1 - fx) + sd[i10 + c] * fx) * (1 - fy) + (sd[i01 + c] * (1 - fx) + sd[i11 + c] * fx) * fy;
+      }
+    }
+  }
+  octx.putImageData(img, 0, 0);
+  return out;
 }
 
 /** Mesure : pourcentage de marge à gauche et en haut. */
@@ -361,6 +485,109 @@ function mountEditor(root, side, onChange) {
   draw();
 }
 
+// --- Éditeur des 4 coins (redressement) ---------------------------------------------------
+
+const CORNER_NAMES = ['haut gauche', 'haut droit', 'bas droit', 'bas gauche'];
+
+function mountQuadEditor(root, side, onApply, onCancel) {
+  root.innerHTML = `
+    <p class="muted small">Place les 4 poignées sur les coins de la carte (là où les bords se croiseraient, les coins étant arrondis).</p>
+    <div class="pg-canvas-wrap"><canvas class="pg-canvas"></canvas></div>
+    <div class="row pg-photo-btns">
+      <button type="button" class="btn primary" data-act="ok">✓ Redresser</button>
+      ${onCancel ? '<button type="button" class="btn small ghost" data-act="cancel">Annuler</button>' : ''}
+    </div>`;
+  const cnv = $('canvas', root);
+  const img = side.origWork;
+  const q = side.quad.map((p) => [...p]);
+  let sel = -1, scale = 1;
+  const dpr = Math.min(2, window.devicePixelRatio || 1);
+
+  function draw() {
+    const w = root.clientWidth || 320;
+    scale = w / img.width;
+    const h = img.height * scale;
+    cnv.style.width = `${w}px`; cnv.style.height = `${h}px`;
+    cnv.width = Math.round(w * dpr); cnv.height = Math.round(h * dpr);
+    const ctx = cnv.getContext('2d');
+    ctx.setTransform(dpr * scale, 0, 0, dpr * scale, 0, 0);
+    ctx.drawImage(img, 0, 0);
+    const lw = 1.5 / scale;
+    ctx.strokeStyle = '#29d3ff'; ctx.lineWidth = lw;
+    ctx.beginPath();
+    q.forEach(([x, y], i) => (i ? ctx.lineTo(x, y) : ctx.moveTo(x, y)));
+    ctx.closePath(); ctx.stroke();
+    q.forEach(([x, y], i) => {
+      ctx.beginPath();
+      ctx.arc(x, y, 11 / scale, 0, Math.PI * 2);
+      ctx.strokeStyle = i === sel ? '#fff' : '#29d3ff'; ctx.lineWidth = lw * 1.6; ctx.stroke();
+    });
+    // Loupe ×4 sur le coin déplacé.
+    if (sel >= 0) {
+      const [cx, cy] = q[sel];
+      const zoom = 4, size = img.width * 0.38, src = size / zoom;
+      const ox = cx < img.width / 2 ? img.width - size - 6 / scale : 6 / scale;
+      const oy = cy < img.height / 2 ? img.height - size - 6 / scale : 6 / scale;
+      ctx.fillStyle = '#000'; ctx.fillRect(ox, oy, size, size);
+      ctx.drawImage(img, cx - src / 2, cy - src / 2, src, src, ox, oy, size, size);
+      ctx.strokeStyle = '#fff'; ctx.lineWidth = lw; ctx.strokeRect(ox, oy, size, size);
+      // Les deux bords qui partent de ce coin, et la croix au centre.
+      ctx.save();
+      ctx.beginPath(); ctx.rect(ox, oy, size, size); ctx.clip();
+      const toZ = ([x, y]) => [ox + size / 2 + (x - cx) * zoom, oy + size / 2 + (y - cy) * zoom];
+      ctx.strokeStyle = '#29d3ff';
+      for (const j of [(sel + 1) % 4, (sel + 3) % 4]) {
+        const a = toZ(q[sel]), b = toZ(q[j]);
+        ctx.beginPath(); ctx.moveTo(...a); ctx.lineTo(...b); ctx.stroke();
+      }
+      ctx.strokeStyle = '#fff';
+      ctx.beginPath();
+      ctx.moveTo(ox + size / 2 - 8 / scale, oy + size / 2); ctx.lineTo(ox + size / 2 + 8 / scale, oy + size / 2);
+      ctx.moveTo(ox + size / 2, oy + size / 2 - 8 / scale); ctx.lineTo(ox + size / 2, oy + size / 2 + 8 / scale);
+      ctx.stroke();
+      ctx.restore();
+    }
+  }
+  const toImg = (ev) => { const r = cnv.getBoundingClientRect(); return [(ev.clientX - r.left) / scale, (ev.clientY - r.top) / scale]; };
+  let grab = null;
+  cnv.addEventListener('pointerdown', (ev) => {
+    const p = toImg(ev);
+    let best = -1, bd = 44 / scale;
+    q.forEach((c, i) => { const dd = Math.hypot(c[0] - p[0], c[1] - p[1]); if (dd < bd) { bd = dd; best = i; } });
+    if (best < 0) return;
+    sel = best;
+    grab = [q[best][0] - p[0], q[best][1] - p[1]]; // déplacement relatif : le doigt ne cache pas le coin
+    cnv.setPointerCapture(ev.pointerId);
+    ev.preventDefault();
+    draw();
+  });
+  cnv.addEventListener('pointermove', (ev) => {
+    if (!grab) return;
+    const p = toImg(ev);
+    q[sel] = [clamp(p[0] + grab[0], 0, img.width), clamp(p[1] + grab[1], 0, img.height)];
+    draw();
+  });
+  const end = () => { grab = null; };
+  cnv.addEventListener('pointerup', end);
+  cnv.addEventListener('pointercancel', end);
+  $('[data-act=ok]', root).onclick = () => { side.quad = q; onApply(); };
+  if (onCancel) $('[data-act=cancel]', root).onclick = onCancel;
+  new ResizeObserver(() => draw()).observe(root);
+  draw();
+}
+
+/** Redresse la photo d'une face selon ses 4 coins, puis détecte les 8 lignes de centrage. */
+function applyQuad(side) {
+  const full = rectify(side.orig, side.quad.map(([x, y]) => [x / side.origK, y / side.origK]));
+  const k = Math.min(1, 900 / Math.max(full.width, full.height));
+  const work = document.createElement('canvas');
+  work.width = Math.round(full.width * k);
+  work.height = Math.round(full.height * k);
+  work.getContext('2d').drawImage(full, 0, 0, work.width, work.height);
+  const box = detectBox(work, full, k, { oL: CARD_PAD * k, oR: (CARD_PAD + CARD_W) * k, oT: CARD_PAD * k, oB: (CARD_PAD + CARD_H) * k });
+  Object.assign(side, { full, work, k, box, mode: 'lines' });
+}
+
 // --- Page ------------------------------------------------------------------------------
 
 const SIDE_LABEL = { front: 'Recto', back: 'Verso' };
@@ -394,7 +621,8 @@ export async function render(view, uid, { aiEnabled }) {
       <p><b>${esc(e.name)}</b> <span class="muted">· ${esc(e.setName || '')} · n° ${esc(e.localId || '')}</span></p>
       ${saved ? `<p class="badge">Dernière évaluation du ${dateFr(saved.at)} : ${esc(summary(saved))}</p>` : ''}
       <p class="muted small">Estimation à partir de photos : une aide à la décision, pas une garantie.
-        Carte hors sleeve, bien à plat et droite, sur un fond uni sombre, sans reflet, avec un peu de fond autour.</p>
+        Carte hors sleeve, bien à plat, sur un fond uni sans rien d'autre dans le cadre (sombre pour le recto, clair pour le verso), sans reflet.
+        Pas besoin d'une photo parfaitement droite : l'appli redresse la carte.</p>
 
       <h3>1 · Centrage</h3>
       <div class="seg pg-side">
@@ -426,29 +654,49 @@ export async function render(view, uid, { aiEnabled }) {
         <label class="btn ${s ? 'small ghost' : 'primary'}">📷 ${s ? 'Reprendre' : 'Photo du ' + label}<input type="file" accept="image/*" capture="environment" hidden></label>
         <label class="btn ${s ? 'small ghost' : 'ghost'}">🖼️ Galerie<input type="file" accept="image/*" hidden></label>
       </div>`;
+    const sideKey = st.side;
+    const applied = () => {
+      st.cent[sideKey] = measure(s.box);
+      delete st.mosaics[sideKey];
+      drawSide(); drawCent(); drawAi(); drawGrades();
+    };
     if (!s) {
       box.innerHTML = `${inputs}${st.cent[st.side] ? `<p class="muted small">Mesure enregistrée ${pct(st.cent[st.side].lr)} · ${pct(st.cent[st.side].tb)} — reprends la photo pour la refaire.</p>` : ''}`;
+    } else if (s.mode === 'crop') {
+      box.innerHTML = `<div class="pg-editor"></div>${inputs}`;
+      mountQuadEditor($('.pg-editor', box), s, () => { applyQuad(s); applied(); },
+        s.full ? () => { s.mode = 'lines'; drawSide(); } : null);
     } else {
-      box.innerHTML = `<p class="muted small"><span class="pg-key out"></span> bord de la carte · <span class="pg-key in"></span> fin de la bordure.
-        Vérifie les 8 lignes et ajuste-les au doigt si besoin (la loupe aide).</p><div class="pg-editor"></div>${inputs}`;
+      box.innerHTML = `<p class="muted small">Photo redressée. <span class="pg-key out"></span> bord de la carte · <span class="pg-key in"></span> fin de la bordure.
+        Vérifie les 8 lignes et ajuste-les au doigt si besoin (la loupe aide).</p><div class="pg-editor"></div>
+        <div class="row pg-photo-btns"><button type="button" class="btn small ghost" id="pgQuad">📐 Ajuster les 4 coins</button></div>${inputs}`;
       mountEditor($('.pg-editor', box), s, () => { st.cent[st.side] = measure(s.box); drawCent(); drawGrades(); });
+      $('#pgQuad', box).onclick = () => { s.mode = 'crop'; drawSide(); };
     }
     $$('input[type=file]', box).forEach((inp) => {
       inp.onchange = async (ev) => {
         const file = ev.target.files[0];
         if (!file) return;
-        const full = await scanner.fileToCanvas(file, { crop: false, max: 2400 });
-        const k = Math.min(1, 900 / Math.max(full.width, full.height));
-        const work = document.createElement('canvas');
-        work.width = Math.round(full.width * k);
-        work.height = Math.round(full.height * k);
-        work.getContext('2d').drawImage(full, 0, 0, work.width, work.height);
-        const side = { full, work, k, box: detectBox(work, full, k) };
+        const orig = await scanner.fileToCanvas(file, { crop: false, max: 2400 });
+        const origK = Math.min(1, 900 / Math.max(orig.width, orig.height));
+        const origWork = document.createElement('canvas');
+        origWork.width = Math.round(orig.width * origK);
+        origWork.height = Math.round(orig.height * origK);
+        origWork.getContext('2d').drawImage(orig, 0, 0, origWork.width, origWork.height);
+        const quad = detectQuad(origWork);
+        const W = origWork.width, H = origWork.height;
+        const side = { orig, origWork, origK, quad: quad || [[W * 0.15, H * 0.1], [W * 0.85, H * 0.1], [W * 0.85, H * 0.9], [W * 0.15, H * 0.9]], mode: 'crop' };
         st.sides[st.side] = side;
-        st.cent[st.side] = measure(side.box);
         delete st.mosaics[st.side];
+        if (quad) {
+          applyQuad(side);
+          st.cent[st.side] = measure(side.box);
+          toast(st.side === 'front' && !st.sides.back ? 'Recto redressé et mesuré ✓ — passe au verso.' : 'Photo redressée et mesurée ✓', 'ok');
+        } else {
+          st.cent[st.side] = null;
+          toast('Carte mal repérée : place les 4 coins à la main.', 'warn');
+        }
         drawSide(); drawCent(); drawAi(); drawGrades();
-        if (st.side === 'front' && !st.sides.back) toast('Recto mesuré ✓ — passe au verso pour une évaluation complète.', 'ok');
       };
     });
   }
@@ -474,13 +722,15 @@ export async function render(view, uid, { aiEnabled }) {
     $('#pgCent', view).innerHTML = row('front') + row('back') + caps;
   }
 
+  const ready = (k) => (st.sides[k]?.full ? st.sides[k] : null); // face redressée et mesurée
+
   // --- IA ---
   function drawAi() {
     const box = $('#pgAi', view);
-    const canRun = !!st.sides.front;
+    const canRun = !!ready('front');
     const a = st.ai;
     const sub = (label, score, notes) => `<div class="pg-sub"><small>${label}</small><strong>${a ? fmtGrade(score) : '—'}</strong>${notes ? `<p class="small muted">${esc(notes)}</p>` : ''}</div>`;
-    const thumbOf = (k) => (st.sides[k] ? markedThumb(st.sides[k], (a.defects || []).filter((d) => d.side === k))
+    const thumbOf = (k) => (ready(k) ? markedThumb(ready(k), (a.defects || []).filter((d) => d.side === k))
       : saved?.[k === 'front' ? 'photoFront' : 'photoBack']);
     const thumbs = a ? ['front', 'back'].map((k) => [k, thumbOf(k)]).filter(([, src]) => src)
       .map(([k, src]) => `<figure><img src="${src}" alt=""><figcaption>${SIDE_LABEL[k]}</figcaption></figure>`).join('') : '';
@@ -498,14 +748,14 @@ export async function render(view, uid, { aiEnabled }) {
 
   async function runAi() {
     if (!aiEnabled()) return toast('Connecte-toi pour utiliser l\'IA.', 'warn');
-    if (!st.sides.back && !confirm('Pas de photo du verso : l\'analyse sera moins fiable (le blanchiment se voit surtout au verso). Continuer ?')) return;
+    if (!ready('back') && !confirm('Pas de photo du verso : l\'analyse sera moins fiable (le blanchiment se voit surtout au verso). Continuer ?')) return;
     const btn = $('#pgRunAi', view);
     btn.disabled = true;
     btn.textContent = 'Analyse en cours… (≈ 15 s)';
     try {
-      for (const k of ['front', 'back']) if (st.sides[k]) st.mosaics[k] = cornerMosaic(st.sides[k]);
+      for (const k of ['front', 'back']) if (ready(k)) st.mosaics[k] = cornerMosaic(ready(k));
       const d = await scanner.pregradeAI({
-        front: st.sides.front.full, back: st.sides.back?.full,
+        front: ready('front').full, back: ready('back')?.full,
         frontCorners: st.mosaics.front, backCorners: st.mosaics.back,
       });
       const p = d.pregrade;
@@ -514,7 +764,7 @@ export async function render(view, uid, { aiEnabled }) {
         corners: p.corners, corners_notes: p.corners_notes, edges: p.edges, edges_notes: p.edges_notes,
         surface: p.surface, surface_notes: p.surface_notes, defects: (p.defects || []).slice(0, 10),
         summary: p.summary, confidence: p.confidence, photo_quality: p.photo_quality, photo_advice: p.photo_advice,
-        withBack: !!st.sides.back,
+        withBack: !!ready('back'),
       };
       if (d.ai?.limit) toast(`Analyse faite · IA ${d.ai.used}/${d.ai.limit} aujourd'hui`, 'ok');
     } catch (err) {
@@ -605,7 +855,7 @@ export async function render(view, uid, { aiEnabled }) {
     if (!st.cent.front) return toast('Mesure au moins le centrage du recto.', 'warn');
     const fresh = await db.get(uid);
     if (!fresh) return;
-    const photo = (k) => (st.sides[k] ? markedThumb(st.sides[k], (st.ai?.defects || []).filter((d) => d.side === k), 300) : saved?.[k === 'front' ? 'photoFront' : 'photoBack'] || null);
+    const photo = (k) => (ready(k) ? markedThumb(ready(k), (st.ai?.defects || []).filter((d) => d.side === k), 300) : saved?.[k === 'front' ? 'photoFront' : 'photoBack'] || null);
     fresh.gradeEval = {
       at: new Date().toISOString(),
       front: st.cent.front, back: st.cent.back,
