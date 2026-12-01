@@ -223,8 +223,12 @@ export async function decodeQR(src) {
 
 /** Garde uniquement un lien web (http/https) d'un QR code. */
 export function qrLink(text) {
+  if (!text) return null;
+  let t = String(text).trim();
+  // Certains slabs (ex. NXR) encodent l'adresse sans « https:// » : « nxrgrading.com/… ».
+  if (!/^[a-z][a-z0-9+.-]*:/i.test(t) && /^(www\.)?[a-z0-9-]+(\.[a-z0-9-]+)*\.[a-z]{2,}(:\d+)?([/?#]|$)/i.test(t)) t = `https://${t}`;
   try {
-    const u = new URL(text);
+    const u = new URL(t);
     return /^https?:$/.test(u.protocol) ? u.href : null;
   } catch {
     return null;
