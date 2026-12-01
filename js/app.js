@@ -1231,13 +1231,13 @@ async function renderSeries() {
   view.innerHTML = `
     <section class="page">
       <h1>Séries</h1>
+      <div class="seg seg-series">
+        <button type="button" data-started="1" class="${seriesState.started ? 'active' : ''}">Mes séries</button>
+        <button type="button" data-started="" class="${seriesState.started ? '' : 'active'}">Toutes les séries</button>
+      </div>
       <div class="toolbar-series">
         <select class="input" id="serLang">${langOptions(lang)}</select>
         <input class="input" id="serQ" placeholder="Rechercher une série…" value="${esc(seriesState.q)}">
-      </div>
-      <div class="series-mode">
-        <span class="muted small" id="serMode"></span>
-        <button class="btn small ghost" id="serToggle"></button>
       </div>
       <div id="seriesList"><div class="loader">Chargement des séries…</div></div>
     </section>`;
@@ -1278,8 +1278,7 @@ async function renderSeries() {
         }).join('')}</div>
       </section>`;
     }).join('');
-    $('#serMode').textContent = seriesState.started ? 'Mes séries commencées' : 'Toutes les séries';
-    $('#serToggle').textContent = seriesState.started ? 'Afficher toutes les séries' : 'Seulement mes séries';
+    $$('.seg-series button', view).forEach((b) => b.classList.toggle('active', !!b.dataset.started === seriesState.started));
     $('#seriesList').innerHTML = html || (seriesState.started && !q
       ? `<p class="empty">Tu n'as encore commencé aucune série${owned.size ? '' : ' dans cette langue'}.</p>
          <button class="btn primary wide" id="serShowAll">Afficher toutes les séries</button>`
@@ -1296,7 +1295,9 @@ async function renderSeries() {
   draw();
 
   $('#serQ').oninput = (e) => { seriesState.q = e.target.value; draw(); };
-  $('#serToggle').onclick = () => { seriesState.started = !seriesState.started; draw(); window.scrollTo(0, 0); };
+  $$('.seg-series button', view).forEach((b) => {
+    b.onclick = () => { seriesState.started = !!b.dataset.started; draw(); window.scrollTo(0, 0); };
+  });
 }
 
 // --- Visionneuse verticale plein écran d'une série ---------------------------------------

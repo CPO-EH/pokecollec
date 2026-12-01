@@ -308,7 +308,7 @@ h2 .badge { vertical-align: middle; font-size: 0.7rem; }
 /* Séries */
 .toolbar-series { display: grid; grid-template-columns: auto 1fr; gap: 8px; }
 .toolbar-series select { width: auto; }
-.series-mode { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin: 10px 0 2px; }
+.seg-series { margin: 0 0 10px; }
 .reel-back { flex: 0 0 auto; text-decoration: none; }
 .set-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 10px; }
 .set-tile {

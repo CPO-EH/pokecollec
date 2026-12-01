@@ -1,5 +1,5 @@
 // Service worker : app shell hors-ligne + cache des images et réponses API.
-const VERSION = 'v18';
+const VERSION = 'v19';
 const SHELL = `shell-${VERSION}`;
 const RUNTIME = `runtime-${VERSION}`;
 const SHELL_FILES = [
