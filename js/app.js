@@ -1279,7 +1279,13 @@ async function renderSeries() {
       </section>`;
     }).join('');
     $('#seriesList').innerHTML = html || '<p class="empty">Aucune série ne correspond.</p>';
-    $$('.set-tile', view).forEach((b) => { b.onclick = () => { location.hash = `#/serie/${lang}/${encodeURIComponent(b.dataset.set)}`; }; });
+    $$('.set-tile', view).forEach((b) => {
+      b.onclick = () => {
+        // Depuis « Commencées », on ouvre directement sur les cartes possédées.
+        reelFilter = seriesState.started ? 'owned' : 'all';
+        location.hash = `#/serie/${lang}/${encodeURIComponent(b.dataset.set)}`;
+      };
+    });
   };
   draw();
 
