@@ -19,6 +19,7 @@ const WEBHOOK_SECRET = 'whsec_test';
 let pgdb, pgsrv, child, mock, tmp;
 let logs = '';
 let mockReply = null;
+let lastApiKey = null; // clé reçue par le faux service Claude
 
 const JPEG = 'data:image/jpeg;base64,/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAgGBgcGBQgHBwcJCQgKDBQNDAsLDBkSEw8UHRofHh0aHBwgJC4nICIsIxwcKDcpLDAxNDQ0Hyc5PTgyPC4zNDL/wAALCAABAAEBAREA/8QAFAABAAAAAAAAAAAAAAAAAAAACf/EABQQAQAAAAAAAAAAAAAAAAAAAAD/2gAIAQEAAD8AKp//2Q==';
 
@@ -45,6 +46,7 @@ before(async () => {
 
   // Faux service Claude : renvoie la réponse préparée par le test.
   mock = http.createServer((req, res) => {
+    lastApiKey = req.headers['x-api-key'] || String(req.headers.authorization || '').replace(/^Bearer /, '');
     let body = '';
     req.on('data', (c) => { body += c; });
     req.on('end', () => {
@@ -62,11 +64,12 @@ before(async () => {
   child = spawn(process.execPath, ['src/main.js'], {
     cwd: path.resolve(import.meta.dirname, '..'),
     env: {
-      ...process.env, PORT: String(PORT), HOST: '127.0.0.1', APP_URL: 'https://poke.test',
+      ...Object.fromEntries(Object.entries(process.env).filter(([k]) => !k.startsWith('ANTHROPIC_'))), PORT: String(PORT), HOST: '127.0.0.1', APP_URL: 'https://poke.test',
       DATABASE_URL: `postgres://postgres@127.0.0.1:${DB_PORT}/postgres`, DB_POOL_MAX: '1',
       STORAGE_DRIVER: 'fs', STORAGE_DIR: path.join(tmp, 'photos'),
       ANTHROPIC_API_KEY: 'sk-test', ANTHROPIC_BASE_URL: `http://127.0.0.1:${MOCK_PORT}`,
       STRIPE_WEBHOOK_SECRET: WEBHOOK_SECRET, SMTP_URL: '', TRUST_PROXY: '1',
+      SETTINGS_KEY: 'cle-de-test-pour-chiffrer-les-reglages-0123456789',
     },
     stdio: ['ignore', 'pipe', 'pipe'],
   });
@@ -179,6 +182,31 @@ test('IA : quota du jour, crédits, remboursement en cas d’échec', async () =
   assert.equal((await api('/me', { token: alice })).data.ai.credits, 1, 'crédit remboursé');
   // L'administrateur n'a pas de limite.
   for (let i = 0; i < 3; i++) assert.equal((await api('/identify', { method: 'POST', token: admin, body: { image: img } })).status, 200);
+});
+
+test('clés des services modifiables dans l’administration, jamais renvoyées en clair', async () => {
+  const before = (await api('/admin/overview', { token: admin })).data.services;
+  assert.equal(before.anthropic.source, 'env');
+  assert.equal(before.canStore, true);
+  assert.equal((await api('/admin/services', { method: 'POST', token: alice, body: { anthropicKey: 'sk-ant-pirate' } })).status, 403);
+  assert.equal((await api('/admin/services', { method: 'POST', token: admin, body: { anthropicKey: 'pas-une-cle' } })).status, 400);
+  const NEW = 'sk-ant-api03-nouvelle-cle-XYZ9';
+  const r = await api('/admin/services', { method: 'POST', token: admin, body: { anthropicKey: NEW, mailjetKey: 'mjkey1234', mailjetSecret: 'mjsecret5678', mailFrom: 'PokeCollec <no-reply@poke.test>' } });
+  assert.equal(r.status, 200, JSON.stringify(r.data));
+  assert.equal(r.data.services.anthropic.source, 'admin');
+  assert.equal(r.data.services.anthropic.hint, '…XYZ9');
+  assert.equal(r.data.services.mailFrom, 'PokeCollec <no-reply@poke.test>');
+  assert.equal(r.data.services.mailReady, true);
+  assert.ok(!JSON.stringify(r.data).includes(NEW), 'la clé ne doit jamais repartir vers l’appli');
+  assert.ok(!JSON.stringify(r.data).includes('mjsecret5678'));
+  // La nouvelle clé est bien celle utilisée pour parler à Claude.
+  const t = await api('/admin/test', { method: 'POST', token: admin, body: { what: 'anthropic' } });
+  assert.equal(t.status, 200, JSON.stringify(t.data));
+  assert.equal(lastApiKey, NEW);
+  // Effacer = retour à la clé de pokecollec.env.
+  const c = await api('/admin/services', { method: 'POST', token: admin, body: { anthropicKey: '', mailjetKey: '', mailjetSecret: '' } });
+  assert.equal(c.data.services.anthropic.source, 'env');
+  assert.equal(c.data.services.mailReady, false);
 });
 
 test('plafond global des scans gratuits', async () => {

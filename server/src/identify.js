@@ -98,7 +98,7 @@ async function askClaude(env, image, system, schema, prompt, { effort = 'low' } 
   if (!images.length || images.length > 6 || images.some((im) => typeof im !== 'string' || !im.length || im.length > MAX_IMAGE_BASE64)) {
     throw new HttpError(400, 'bad_request', 'Image absente ou trop grande');
   }
-  const client = new Anthropic({ apiKey: env.ANTHROPIC_API_KEY, maxRetries: 2 });
+  const client = new Anthropic({ apiKey: env.ANTHROPIC_API_KEY, authToken: null, maxRetries: 2 });
   let response;
   try {
     response = await client.messages.parse({

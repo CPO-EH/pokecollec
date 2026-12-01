@@ -5,6 +5,10 @@ import * as auth from './auth.js';
 import { globalToday } from './ai.js';
 import { grant, offers } from './billing.js';
 import { deleteUserData } from './sync.js';
+import Anthropic from '@anthropic-ai/sdk';
+import * as secrets from './secrets.js';
+import * as mail from './mail.js';
+import { config } from './config.js';
 
 const COST_PER_UNIT_EUR = 0.0003; // ordre de grandeur Claude Haiku 5.5 pour une photo de carte
 const iso = (d) => (d ? new Date(d).toISOString() : null);
@@ -72,6 +76,7 @@ export async function overview(user, { q = '' } = {}) {
       revenueMonthEur: totals.revenue_month / 100,
     },
     offers: (await offers({ all: true })).offers,
+    services: await services(),
     users: users.map((u) => ({
       username: u.username,
       email: u.email,
@@ -139,6 +144,72 @@ export async function saveOffer(user, b) {
       kind === 'pass' ? intIn(b.days, 1, 3650, 'Durée') : 0,
       intIn(b.priceCents, 50, 1_000_000, 'Prix (centimes)'), b.active !== false, parseInt(b.sort, 10) || 0]);
   return overview(user, {});
+}
+
+// --- Clés des services (Anthropic, Mailjet) ---------------------------------------------------
+
+async function services() {
+  const d = await secrets.describe();
+  return {
+    canStore: d.canStore,
+    anthropic: d.anthropic_key,
+    mailjetKey: d.mailjet_key,
+    mailjetSecret: d.mailjet_secret,
+    mailFrom: await mail.mailFrom(),
+    smtpFromEnv: !!config.mail.url,
+    mailReady: await mail.mailConfigured(),
+  };
+}
+
+/** Enregistre les clés (chiffrées). Champ absent = inchangé ; chaîne vide = effacée (retour à pokecollec.env). */
+export async function saveServices(user, b) {
+  requireAdmin(user);
+  const values = {};
+  for (const [field, name] of [['anthropicKey', 'anthropic_key'], ['mailjetKey', 'mailjet_key'], ['mailjetSecret', 'mailjet_secret']]) {
+    if (b[field] === undefined) continue;
+    const v = String(b[field] ?? '').trim();
+    if (v.length > 300) throw new HttpError(400, 'bad_request', 'Clé trop longue');
+    if (field === 'anthropicKey' && v && !v.startsWith('sk-ant-')) throw new HttpError(400, 'bad_request', 'Une clé Anthropic commence par « sk-ant- »');
+    values[name] = v;
+  }
+  if (Object.keys(values).length && !secrets.canStore()) {
+    throw new HttpError(503, 'no_settings_key', 'SETTINGS_KEY manque dans pokecollec.env : impossible d’enregistrer des clés chiffrées');
+  }
+  await secrets.setSecrets(values);
+  if (b.mailFrom !== undefined) {
+    const from = String(b.mailFrom).trim();
+    if (from && !/^[^<>@]*<?[^\s@<>]+@[^\s@<>]+\.[^\s@<>]+>?$/.test(from)) throw new HttpError(400, 'bad_request', 'Expéditeur invalide (ex. « PokeCollec <no-reply@ton-domaine.fr> »)');
+    await putSettings({ mail_from: from || null });
+  }
+  return overview(user, {});
+}
+
+/** Vérifie une clé sans rien facturer (Anthropic) ou envoie un email de test à l'administrateur. */
+export async function testService(user, { what }) {
+  requireAdmin(user);
+  if (what === 'anthropic') {
+    const apiKey = await secrets.getSecret('anthropic_key');
+    if (!apiKey) throw new HttpError(400, 'ai_off', 'Aucune clé Anthropic enregistrée');
+    try {
+      await new Anthropic({ apiKey, authToken: null, maxRetries: 0, timeout: 15000 }).models.retrieve('claude-haiku-5-5');
+      return { ok: true, message: 'Clé Anthropic valide ✓' };
+    } catch (err) {
+      if (err instanceof Anthropic.AuthenticationError) throw new HttpError(400, 'bad_key', 'Clé Anthropic refusée (invalide ou révoquée)');
+      if (err instanceof Anthropic.PermissionDeniedError) throw new HttpError(400, 'bad_key', 'Clé valide mais sans accès au modèle Claude Haiku 5.5');
+      throw new HttpError(502, 'api_error', `Anthropic injoignable : ${err.message}`);
+    }
+  }
+  if (what === 'mail') {
+    if (!user.email) throw new HttpError(400, 'no_email', 'Ajoute d’abord une adresse email à ton compte');
+    if (!(await mail.mailConfigured())) throw new HttpError(400, 'mail_off', 'Aucun envoi configuré (clés Mailjet ou SMTP_URL)');
+    try {
+      await mail.sendTest(user.email);
+    } catch (err) {
+      throw new HttpError(502, 'mail', `Envoi refusé : ${err.message}`);
+    }
+    return { ok: true, message: `Email de test envoyé à ${user.email} ✓` };
+  }
+  throw new HttpError(400, 'bad_request', 'Test inconnu');
 }
 
 /** Actions sur un compte. */

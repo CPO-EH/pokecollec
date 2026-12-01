@@ -13,6 +13,7 @@ import * as ai from './ai.js';
 import * as billing from './billing.js';
 import * as admin from './admin.js';
 import { sync, deleteUserData } from './sync.js';
+import { getSecret } from './secrets.js';
 
 const IMAGE_BODY_LIMIT = 12_000_000; // pré-grading : jusqu'à 6 images
 
@@ -40,7 +41,7 @@ const routes = {
   // Capacités du serveur, lues par l'appli pour adapter ses écrans (inscription, offres).
   'GET /config': async () => {
     const s = await getSettings();
-    return { emailAuth: true, registration: s.registration, payable: !!config.stripe.secretKey, ai: !!config.anthropicKey };
+    return { emailAuth: true, registration: s.registration, payable: !!config.stripe.secretKey, ai: !!(await getSecret('anthropic_key')) };
   },
   'GET /me': async (req) => me(await auth.authenticate(req)),
   // Suppression de son propre compte (cartes et photos comprises).
@@ -67,6 +68,8 @@ const routes = {
   'POST /admin/settings': async (req) => admin.updateSettings(await auth.authenticate(req), await readJson(req)),
   'POST /admin/user': async (req) => admin.userAction(await auth.authenticate(req), await readJson(req)),
   'POST /admin/offer': async (req) => admin.saveOffer(await auth.authenticate(req), await readJson(req)),
+  'POST /admin/services': async (req) => admin.saveServices(await auth.authenticate(req), await readJson(req)),
+  'POST /admin/test': async (req) => admin.testService(await auth.authenticate(req), await readJson(req)),
 
   'GET /healthz': async () => { await query('SELECT 1'); return { ok: true }; },
 };

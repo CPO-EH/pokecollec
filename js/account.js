@@ -145,6 +145,8 @@ export const changePassword = (oldPassword, newPassword) => api('/auth/password'
 // Administration
 export const adminOverview = (q = '') => api(`/admin/overview${q ? `?q=${encodeURIComponent(q)}` : ''}`);
 export const adminOffer = (offer) => api('/admin/offer', { method: 'POST', body: offer });
+export const adminServices = (values) => api('/admin/services', { method: 'POST', body: values });
+export const adminTest = (what) => api('/admin/test', { method: 'POST', body: { what }, timeout: 30000 });
 export const adminSettings = (values) => api('/admin/settings', { method: 'POST', body: values });
 export const adminUser = (username, action, extra = {}) => api('/admin/user', { method: 'POST', body: { username, action, ...extra } });
 

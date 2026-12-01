@@ -4,6 +4,7 @@ import { tx, one, getSettings, intSetting } from './db.js';
 import { HttpError } from './http.js';
 import { config } from './config.js';
 import { readCard, readSlab, pregrade } from './identify.js';
+import { getSecret } from './secrets.js';
 
 export const UNITS = { card: 1, slab: 1, pregrade: 2 }; // le pré-grading envoie 4 images : il compte double
 const today = () => new Date().toISOString().slice(0, 10);
@@ -37,7 +38,7 @@ export async function status(user) {
       plan: planActive(u) ? u.plan : 'free',
       planUntil: planActive(u) ? u.plan_until.toISOString() : null,
       freePaused: kind === 'free' && (g?.free_units ?? 0) >= intSetting(settings, 'ai_free_global_daily'),
-      enabled: !!config.anthropicKey,
+      enabled: !!(await getSecret('anthropic_key')),
     };
   });
 }
@@ -93,10 +94,11 @@ async function refund(user, r) {
 
 /** POST /identify : { mode: 'card' | 'slab' | 'pregrade', image | images }. */
 export async function identify(user, { image, images, mode }) {
-  if (!config.anthropicKey) throw new HttpError(503, 'ai_off', 'IA non configurée sur ce serveur');
+  const apiKey = await getSecret('anthropic_key');
+  if (!apiKey) throw new HttpError(503, 'ai_off', 'IA non configurée sur ce serveur');
   const kind = mode === 'slab' ? 'slab' : mode === 'pregrade' ? 'pregrade' : 'card';
   const r = await reserve(user, UNITS[kind]);
-  const env = { ANTHROPIC_API_KEY: config.anthropicKey };
+  const env = { ANTHROPIC_API_KEY: apiKey };
   try {
     const result = kind === 'slab' ? await readSlab(env, image) : kind === 'pregrade' ? await pregrade(env, images) : await readCard(env, image);
     return { ...result, ai: await status(user) };

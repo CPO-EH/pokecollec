@@ -19,6 +19,7 @@ const child = spawn(process.execPath, ['src/main.js'], {
     ...process.env, PORT: port, HOST: '127.0.0.1', APP_URL: `http://localhost:${port}`,
     DATABASE_URL: `postgres://postgres@127.0.0.1:${dbPort}/postgres`, DB_POOL_MAX: '1',
     STORAGE_DRIVER: 'fs', STORAGE_DIR: path.join(os.tmpdir(), 'pokecollec-dev-photos'),
+    SETTINGS_KEY: process.env.SETTINGS_KEY || 'cle-de-developpement-seulement-0123456789abcdef',
   },
   stdio: 'inherit',
 });

@@ -7,8 +7,8 @@
 #   1. utilisateur dédié `pokecollec` + Docker ROOTLESS (install-rootless-docker.sh, comme lumi) ;
 #   2. rôle + base `pokecollec` sur le Postgres mutualisé (conteneur pg-shared), mot de passe aléatoire
 #      généré SUR le serveur et écrit directement dans pokecollec.env (jamais affiché) ;
-#   3. /home/pokecollec/app/pokecollec.env (chmod 600) pré-rempli : base, stockage disque, APP_URL.
-#      Restent à remplir à la main : ANTHROPIC_API_KEY, SMTP_URL (Mailjet), MAIL_FROM.
+#   3. /home/pokecollec/app/pokecollec.env (chmod 600) pré-rempli : base, stockage disque, APP_URL et
+#      SETTINGS_KEY (aléatoire). Les clés Anthropic et Mailjet se saisissent ensuite dans l'administration de l'appli.
 #
 # Réglages : PK_SSH_HOST (192.168.1.43)  PK_SSH_USER (root)  PK_SSH_KEY (~/.ssh/lumi_ed25519)  PK_SSH_PORT (22)
 set -euo pipefail
@@ -63,7 +63,7 @@ else
   sed -e "s#^APP_URL=.*#APP_URL=$APP_URL#" \
       -e "s#^DATABASE_URL=.*#DATABASE_URL=postgres://pokecollec:$PASS@$DB_HOST:5432/pokecollec#" \
       -e "s#^STORAGE_DRIVER=.*#STORAGE_DRIVER=fs#" \
-      -e "s#^SMTP_URL=.*#SMTP_URL=#" \
+      -e "s#^SETTINGS_KEY=.*#SETTINGS_KEY=$(openssl rand -hex 32)#" \
       /tmp/pokecollec.env.example > "$APP/pokecollec.env"
   unset PASS
 fi
@@ -71,7 +71,7 @@ rm -f /tmp/pokecollec.env.example
 chown -R "$U:$U" "$APP"
 chmod 600 "$APP/pokecollec.env"
 echo
-echo "   Reste à remplir dans $APP/pokecollec.env : ANTHROPIC_API_KEY, SMTP_URL (Mailjet), MAIL_FROM."
+echo "   Clés Anthropic et Mailjet : à saisir dans l'appli (Administration → Clés et services)."
 EOF
 
-echo "==> OK. Ensuite : remplir les clés, puis  bash deploy/redeploy.sh"
+echo "==> OK. Ensuite :  bash deploy/redeploy.sh"

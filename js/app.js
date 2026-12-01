@@ -1954,6 +1954,8 @@ function drawAdmin() {
         <button class="btn primary">Enregistrer</button>
       </form>
 
+      ${adminData.services ? servicesHtml(adminData.services) : ''}
+
       ${onprem ? `<h3>Offres</h3>
       <div class="card-panel">
         ${offers.map((o) => `<button class="user-row ${o.active ? '' : 'off'}" data-offer="${esc(o.id)}">
@@ -2026,6 +2028,74 @@ function drawAdmin() {
     }, 400);
   };
   $$('[data-offer]').forEach((b) => { b.onclick = () => showAdminOffer(offers.find((o) => o.id === b.dataset.offer)); });
+  bindServices();
+}
+
+// --- Clés des services (Anthropic, Mailjet) : jamais affichées en clair ---------------------------
+
+function keyState(k) {
+  if (!k?.set) return '<span class="badge warn">non configurée</span>';
+  return `<span class="badge ok">${k.source === 'admin' ? 'enregistrée ici' : 'dans pokecollec.env'}</span> <span class="muted small">${esc(k.hint)}</span>`;
+}
+
+function servicesHtml(sv) {
+  const dis = sv.canStore ? '' : 'disabled';
+  return `<h3>Clés et services</h3>
+    <form class="card-panel form" id="admServices" autocomplete="off">
+      ${sv.canStore ? '' : '<p class="small neg">SETTINGS_KEY manque dans pokecollec.env : les clés ne peuvent pas être enregistrées ici.</p>'}
+      <p><b>IA — Anthropic</b> ${keyState(sv.anthropic)}</p>
+      <label>Nouvelle clé API<input class="input" name="anthropicKey" type="password" placeholder="sk-ant-… (laisser vide pour ne pas changer)" autocomplete="new-password" ${dis}></label>
+      <div class="row">
+        <button type="button" class="btn small ghost" data-test="anthropic">Tester la clé</button>
+        ${sv.anthropic.source === 'admin' ? '<button type="button" class="btn small ghost" data-clear="anthropicKey">Effacer</button>' : ''}
+      </div>
+
+      <p><b>Emails — Mailjet</b> ${sv.mailReady ? '<span class="badge ok">prêt</span>' : '<span class="badge warn">non configuré</span>'}</p>
+      <p class="small">Clé API ${keyState(sv.mailjetKey)}<br>Clé secrète ${keyState(sv.mailjetSecret)}
+        ${sv.smtpFromEnv && !sv.mailjetKey.set ? '<br><span class="muted">Envoi actuel : SMTP_URL de pokecollec.env</span>' : ''}</p>
+      <label>Clé API Mailjet<input class="input" name="mailjetKey" type="password" placeholder="laisser vide pour ne pas changer" autocomplete="new-password" ${dis}></label>
+      <label>Clé secrète Mailjet<input class="input" name="mailjetSecret" type="password" placeholder="laisser vide pour ne pas changer" autocomplete="new-password" ${dis}></label>
+      <label>Expéditeur<input class="input" name="mailFrom" value="${esc(sv.mailFrom)}" placeholder="PokeCollec <no-reply@ton-domaine.fr>"></label>
+      <p class="muted small">L'adresse d'expédition doit appartenir à un domaine validé dans Mailjet (SPF + DKIM).</p>
+      <div class="row">
+        <button type="button" class="btn small ghost" data-test="mail">M'envoyer un email de test</button>
+        ${sv.mailjetKey.source === 'admin' ? '<button type="button" class="btn small ghost" data-clear="mailjetKey,mailjetSecret">Effacer les clés</button>' : ''}
+      </div>
+      <button class="btn primary">Enregistrer</button>
+      <p class="muted small">Les clés sont chiffrées sur le serveur et ne sont jamais réaffichées (seuls les 4 derniers caractères).</p>
+    </form>`;
+}
+
+function bindServices() {
+  const form = $('#admServices');
+  if (!form) return;
+  const save = async (values, msg) => {
+    try {
+      adminData = await account.adminServices(values);
+      toast(msg, 'ok');
+      drawAdmin();
+    } catch (err) { toast(err.message, 'warn'); }
+  };
+  form.onsubmit = async (e) => {
+    e.preventDefault();
+    const f = Object.fromEntries(new FormData(form));
+    const values = { mailFrom: f.mailFrom };
+    for (const k of ['anthropicKey', 'mailjetKey', 'mailjetSecret']) if (f[k]?.trim()) values[k] = f[k].trim();
+    await save(values, 'Enregistré ✓');
+  };
+  $$('[data-clear]', form).forEach((b) => {
+    b.onclick = () => {
+      if (!confirm('Effacer cette clé ? (la valeur de pokecollec.env, s\'il y en a une, reprendra le relais)')) return;
+      save(Object.fromEntries(b.dataset.clear.split(',').map((k) => [k, ''])), 'Clé effacée');
+    };
+  });
+  $$('[data-test]', form).forEach((b) => {
+    b.onclick = async () => {
+      b.disabled = true;
+      try { toast((await account.adminTest(b.dataset.test)).message, 'ok'); } catch (err) { toast(err.message, 'warn'); }
+      b.disabled = false;
+    };
+  });
 }
 
 function showAdminOffer(o) {

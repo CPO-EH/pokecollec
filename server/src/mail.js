@@ -1,13 +1,34 @@
 // Envoi des emails (vérification d'adresse, mot de passe oublié).
 import nodemailer from 'nodemailer';
 import { config } from './config.js';
+import { getSettings } from './db.js';
+import { getSecret } from './secrets.js';
 
+const MAILJET_HOST = process.env.MAILJET_SMTP_HOST || 'in-v3.mailjet.com';
+
+// Transport : clés Mailjet de l'administration, sinon SMTP_URL de pokecollec.env. Recréé si les clés changent.
 let transport = null;
-const getTransport = () => {
-  if (!config.mail.url) return null;
-  transport ??= nodemailer.createTransport(config.mail.url);
+let transportKey = '';
+async function getTransport() {
+  const [key, secret] = [await getSecret('mailjet_key'), await getSecret('mailjet_secret')];
+  const id = key && secret ? `mj:${key}:${secret}` : config.mail.url ? `url:${config.mail.url}` : '';
+  if (!id) return null;
+  if (id !== transportKey) {
+    transport?.close();
+    transport = key && secret
+      ? nodemailer.createTransport({ host: MAILJET_HOST, port: 587, secure: false, requireTLS: true, auth: { user: key, pass: secret } })
+      : nodemailer.createTransport(config.mail.url);
+    transportKey = id;
+  }
   return transport;
-};
+}
+
+export async function mailFrom() {
+  return (await getSettings()).mail_from || config.mail.from;
+}
+export async function mailConfigured() {
+  return !!(await getTransport());
+}
 
 /** Derniers emails envoyés (pour les tests et le mode sans SMTP). */
 export const outbox = [];
@@ -27,10 +48,10 @@ function layout(title, intro, button, url, outro) {
 }
 
 async function send(to, subject, body) {
-  const msg = { from: config.mail.from, to, subject, ...body };
+  const msg = { from: await mailFrom(), to, subject, ...body };
   outbox.push({ to, subject, text: body.text, at: Date.now() });
   if (outbox.length > 50) outbox.shift();
-  const t = getTransport();
+  const t = await getTransport();
   if (!t) {
     console.log(`[mail] (pas de SMTP_URL) à ${to} : ${subject}\n${body.text}`);
     return;
@@ -44,6 +65,15 @@ export function sendVerify(to, username, url) {
     'Confirme ton adresse email pour activer ton compte PokeCollec.',
     'Confirmer mon adresse', url,
     'Ce lien est valable 24 heures. Si tu n’as pas créé de compte, ignore simplement cet email.',
+  ));
+}
+
+export function sendTest(to) {
+  return send(to, 'Test d’envoi – PokeCollec', layout(
+    'Les emails fonctionnent ✓',
+    'Cet email de test a été envoyé depuis l’administration de PokeCollec.',
+    'Ouvrir PokeCollec', config.appUrl,
+    'Rien à faire : c’était juste pour vérifier la configuration d’envoi.',
   ));
 }
 
