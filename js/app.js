@@ -214,9 +214,7 @@ async function analyse(canvas) {
         <p class="muted small status">${aiEnabled() ? 'Lecture par l\'IA…' : 'Chargement du moteur de lecture…'}</p>
       </div>
     </div>`;
-  // On garde la position choisie par l'utilisateur : on ne défile que si le résultat est entièrement hors de l'écran.
-  const r0 = out.getBoundingClientRect();
-  if (r0.top >= window.innerHeight || r0.bottom <= 0) out.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  out.scrollIntoView({ behavior: 'smooth', block: 'start' });
   const bar = $('.progress span', out);
   const status = $('.status', out);
 
