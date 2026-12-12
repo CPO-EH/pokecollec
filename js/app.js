@@ -1933,6 +1933,8 @@ function drawAdmin() {
             <option value="closed" ${st.registration === 'closed' ? 'selected' : ''}>Fermées</option>
           </select>
         </label>
+        ${onprem && st.emailVerification !== undefined ? `<label class="check"><input type="checkbox" name="emailVerification" ${st.emailVerification ? 'checked' : ''}> Vérification de l'email obligatoire à l'inscription</label>
+        <p class="muted small">Décoché : les nouveaux comptes sont actifs tout de suite, sans lien à confirmer (pratique pour des tests, à réactiver ensuite).</p>` : ''}
         <label>Code d'invitation
           <div class="input-row">
             <input class="input" name="inviteCode" value="${esc(st.inviteCode)}" placeholder="${st.inviteFromSecret ? '(défini sur le serveur)' : 'aucun'}" autocomplete="off" autocapitalize="none">
@@ -1979,7 +1981,7 @@ function drawAdmin() {
     const f = Object.fromEntries(new FormData(form));
     try {
       adminData = await account.adminSettings({ registration: f.registration, inviteCode: f.inviteCode, aiDailyQuota: f.aiDailyQuota,
-        ...(onprem ? { aiFreeGlobalDaily: f.aiFreeGlobalDaily, aiTotalGlobalDaily: f.aiTotalGlobalDaily } : {}) });
+        ...(onprem ? { aiFreeGlobalDaily: f.aiFreeGlobalDaily, aiTotalGlobalDaily: f.aiTotalGlobalDaily, emailVerification: !!f.emailVerification } : {}) });
       toast('Réglages enregistrés ✓', 'ok');
       drawAdmin();
     } catch (err) {

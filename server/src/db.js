@@ -68,6 +68,7 @@ export async function migrate() {
 
 export const DEFAULT_SETTINGS = {
   registration: 'open',          // 'open' (email vérifié) | 'invite' | 'closed'
+  email_verification: 'on',      // 'off' : comptes actifs dès l'inscription, sans lien à confirmer (tests, pentest)
   invite_code: '',
   ai_free_daily: '10',           // scans IA gratuits par compte et par jour
   ai_free_global_daily: '1000',  // plafond global des scans gratuits par jour (au-delà : lecture classique)

@@ -59,6 +59,7 @@ export async function overview(user, { q = '' } = {}) {
   return {
     settings: {
       registration: s.registration,
+      emailVerification: s.email_verification !== 'off',
       inviteCode: s.invite_code || '',
       aiDailyQuota: intSetting(s, 'ai_free_daily'),
       aiFreeGlobalDaily: g.freeCap,
@@ -112,6 +113,7 @@ export async function updateSettings(user, body) {
     if (!['open', 'invite', 'closed'].includes(body.registration)) throw new HttpError(400, 'bad_request', 'Mode d’inscription invalide');
     values.registration = body.registration;
   }
+  if (body.emailVerification !== undefined) values.email_verification = body.emailVerification ? 'on' : 'off';
   if (body.inviteCode !== undefined) {
     const code = String(body.inviteCode).trim();
     if (code && (code.length < 6 || code.length > 64)) throw new HttpError(400, 'bad_request', 'Code d’invitation : 6 à 64 caractères');

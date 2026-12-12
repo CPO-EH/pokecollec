@@ -114,13 +114,15 @@ export async function register(req, { username, email, password, invite }) {
   if (await one('SELECT 1 FROM users WHERE lower(username) = lower($1)', [username])) throw new HttpError(409, 'taken', 'Ce pseudo est déjà pris');
   if (await one('SELECT 1 FROM users WHERE lower(email) = $1', [email])) throw new HttpError(409, 'email_taken', 'Un compte existe déjà avec cet email. Connecte-toi ou utilise « Mot de passe oublié ».');
 
+  // Vérification de l'email désactivable dans l'administration (réglage lu à chaud, sans redémarrage).
+  const skipVerify = isFirst || settings.email_verification === 'off';
   const p = await newPasswordFields(password);
   const user = await one(
     `INSERT INTO users (username, email, email_verified_at, pass_hash, salt, iterations, is_admin)
      VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING *`,
-    [username, email, isFirst ? new Date() : null, p.hash, p.salt, p.iterations, isFirst],
+    [username, email, skipVerify ? new Date() : null, p.hash, p.salt, p.iterations, isFirst],
   );
-  if (isFirst) return { token: await createSession(user.id), user: publicUser(user) };
+  if (skipVerify) return { token: await createSession(user.id), user: publicUser(user) };
   await sendVerification(user, email);
   return { pending: true, email };
 }
@@ -173,7 +175,7 @@ export async function login(req, { login, username, password }) {
   }
   await clearThrottle(key);
   if (user.disabled) throw new HttpError(403, 'disabled', 'Ce compte est désactivé. Contacte l’administrateur.');
-  if (user.email && !user.email_verified_at) {
+  if (user.email && !user.email_verified_at && (await getSettings()).email_verification !== 'off') {
     throw new HttpError(403, 'unverified', `Confirme d’abord ton adresse : un lien a été envoyé à ${user.email}.`, { email: user.email });
   }
   return { token: await createSession(user.id), user: publicUser(user) };

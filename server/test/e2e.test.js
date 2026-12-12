@@ -132,6 +132,19 @@ test('inscription : email à confirmer avant de se connecter', async () => {
   assert.equal(m.data.ai.limit, 2);
 });
 
+test('vérification de l’email désactivable sans redémarrage', async () => {
+  const off = await api('/admin/settings', { method: 'POST', token: admin, body: { emailVerification: false } });
+  assert.equal(off.data.settings.emailVerification, false);
+  const r = await api('/auth/register', { method: 'POST', body: { username: 'pentest1', email: 'pentest1@poke.test', password: 'motdepasse9' } });
+  assert.equal(r.status, 200, JSON.stringify(r.data));
+  assert.ok(r.data.token, 'compte actif tout de suite');
+  assert.equal((await api('/auth/login', { method: 'POST', body: { login: 'pentest1', password: 'motdepasse9' } })).status, 200);
+  const on = await api('/admin/settings', { method: 'POST', token: admin, body: { emailVerification: true } });
+  assert.equal(on.data.settings.emailVerification, true);
+  const r2 = await api('/auth/register', { method: 'POST', body: { username: 'pentest2', email: 'pentest2@poke.test', password: 'motdepasse9' } });
+  assert.equal(r2.data.pending, true, 'de nouveau à confirmer');
+});
+
 test('synchronisation : photos sorties vers le stockage, puis supprimées', async () => {
   const entry = { uid: 'c1', name: 'Pikachu', qty: 1, image: JPEG, grading: { slabFront: JPEG } };
   const r = await api('/sync', { method: 'POST', token: alice, body: { ops: [{ op: 'put', uid: 'c1', updatedAt: '2026-12-01T10:00:00.000Z', entry }], since: '' } });
