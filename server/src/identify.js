@@ -118,20 +118,25 @@ async function askClaude(env, image, system, schema, prompt, { effort = 'low' } 
       ],
     });
   } catch (error) {
-    if (error instanceof Anthropic.AuthenticationError) throw new HttpError(500, 'server_key', 'Clé API Anthropic invalide côté serveur');
+    // Détails (statut, identifiant de requête) dans le journal du serveur uniquement, jamais vers l'appli.
+    console.error('[ia]', error?.status ?? '', error?.requestID ?? '', error?.message);
+    if (error instanceof Anthropic.AuthenticationError) throw new HttpError(503, 'ai_off', 'Lecture par IA indisponible pour le moment');
     if (error instanceof Anthropic.RateLimitError) throw new HttpError(429, 'rate_limited', 'Trop de demandes, réessayez dans un instant');
-    if (error instanceof Anthropic.BadRequestError) throw new HttpError(400, 'bad_request', error.message);
-    if (error instanceof Anthropic.APIError) throw new HttpError(502, 'api_error', `Erreur API ${error.status}`);
+    if (error instanceof Anthropic.BadRequestError) throw new HttpError(400, 'bad_request', 'Image refusée par la lecture IA');
+    if (error instanceof Anthropic.APIError) throw new HttpError(502, 'api_error', 'Lecture par IA indisponible pour le moment');
     throw error;
   }
-  if (response.stop_reason === 'refusal') throw new HttpError(422, 'refusal', 'Lecture refusée par le modèle');
-  if (!response.parsed_output) throw new HttpError(502, 'unparsed', `Réponse illisible (${response.stop_reason})`);
-  return { result: response.parsed_output, usage: response.usage };
+  if (response.stop_reason === 'refusal') throw new HttpError(422, 'refusal', 'Lecture refusée');
+  if (!response.parsed_output) {
+    console.error('[ia] réponse illisible', response.stop_reason);
+    throw new HttpError(502, 'unparsed', 'Lecture par IA impossible, réessaie');
+  }
+  return { result: response.parsed_output };
 }
 
 export async function readCard(env, image) {
-  const { result, usage } = await askClaude(env, image, SYSTEM, CardSchema, 'Lis cette carte.');
-  return { card: result, usage };
+  const { result } = await askClaude(env, image, SYSTEM, CardSchema, 'Lis cette carte.');
+  return { card: result };
 }
 
 /**
@@ -145,11 +150,11 @@ export async function pregrade(env, images) {
   if (!order.some(([k]) => k === 'front')) throw new HttpError(400, 'bad_request', 'Photo du recto manquante');
   const list = order.map(([k]) => images[k]);
   const prompt = `Images fournies, dans l'ordre : ${order.map(([, l], i) => `${i + 1}) ${l}`).join(', ')}.${order.some(([k]) => k === 'back') ? '' : ' Pas de photo du verso : sois prudent sur les coins et bords.'} Évalue l'état de cette carte.`;
-  const { result, usage } = await askClaude(env, list, PREGRADE_SYSTEM, PregradeSchema, prompt, { effort: 'medium' });
-  return { pregrade: result, usage };
+  const { result } = await askClaude(env, list, PREGRADE_SYSTEM, PregradeSchema, prompt, { effort: 'medium' });
+  return { pregrade: result };
 }
 
 export async function readSlab(env, image) {
-  const { result, usage } = await askClaude(env, image, SLAB_SYSTEM, SlabSchema, 'Lis cette carte gradée et son étiquette.');
-  return { slab: result, usage };
+  const { result } = await askClaude(env, image, SLAB_SYSTEM, SlabSchema, 'Lis cette carte gradée et son étiquette.');
+  return { slab: result };
 }

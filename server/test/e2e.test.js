@@ -68,7 +68,7 @@ before(async () => {
       DATABASE_URL: `postgres://postgres@127.0.0.1:${DB_PORT}/postgres`, DB_POOL_MAX: '1',
       STORAGE_DRIVER: 'fs', STORAGE_DIR: path.join(tmp, 'photos'),
       ANTHROPIC_API_KEY: 'sk-test', ANTHROPIC_BASE_URL: `http://127.0.0.1:${MOCK_PORT}`,
-      STRIPE_WEBHOOK_SECRET: WEBHOOK_SECRET, SMTP_URL: '', TRUST_PROXY: '1',
+      STRIPE_WEBHOOK_SECRET: WEBHOOK_SECRET, SMTP_URL: '', PROXY_SECRET: 'secret-haproxy-de-test',
       SETTINGS_KEY: 'cle-de-test-pour-chiffrer-les-reglages-0123456789',
     },
     stdio: ['ignore', 'pipe', 'pipe'],
@@ -115,7 +115,11 @@ test('inscription : email à confirmer avant de se connecter', async () => {
   const r = await api('/auth/register', { method: 'POST', body: { username: 'alice', email: 'Alice@Poke.test', password: 'motdepasse2' } });
   assert.equal(r.status, 200, JSON.stringify(r.data));
   assert.equal(r.data.pending, true);
-  assert.equal((await api('/auth/register', { method: 'POST', body: { username: 'alice2', email: 'alice@poke.test', password: 'motdepasse2' } })).status, 409);
+  // Email déjà utilisé : même réponse qu'une inscription normale (pas d'énumération), le titulaire est prévenu.
+  const dup = await api('/auth/register', { method: 'POST', body: { username: 'alice2', email: 'alice@poke.test', password: 'motdepasse2' } });
+  assert.equal(dup.status, 200);
+  assert.deepEqual(dup.data, r.data);
+  assert.ok(logs.includes('Tu as déjà un compte PokeCollec'), 'le vrai titulaire est prévenu');
   const l = await api('/auth/login', { method: 'POST', body: { login: 'alice', password: 'motdepasse2' } });
   assert.equal(l.status, 403);
   assert.equal(l.data.error, 'unverified');
@@ -175,6 +179,7 @@ test('IA : quota du jour, crédits, remboursement en cas d’échec', async () =
   const a = await api('/identify', { method: 'POST', token: alice, body: { image: img } });
   assert.equal(a.status, 200, JSON.stringify(a.data));
   assert.equal(a.data.card.name, 'Pikachu');
+  assert.ok(!('usage' in a.data) && !JSON.stringify(a.data).includes('req_test'), 'rien du fournisseur IA dans la réponse');
   assert.equal(a.data.ai.used, 1);
   assert.equal((await api('/identify', { method: 'POST', token: alice, body: { image: img } })).status, 200);
   const c = await api('/identify', { method: 'POST', token: alice, body: { image: img } });
@@ -278,4 +283,38 @@ test('administration et suppression de compte', async () => {
   assert.equal((await api('/me/delete', { method: 'POST', token: alice, body: { password: 'mauvais' } })).status, 401);
   assert.equal((await api('/me/delete', { method: 'POST', token: alice, body: { password: 'nouveau-mdp-3' } })).status, 200);
   assert.equal((await api('/auth/login', { method: 'POST', body: { login: 'alice', password: 'nouveau-mdp-3' } })).status, 401);
+});
+
+// --- Rejeu des attaques du pentest du 13/12 ---------------------------------------------------------
+
+const viaProxy = (ip) => ({ 'X-Proxy-Secret': 'secret-haproxy-de-test', 'X-Forwarded-For': ip });
+
+test('pentest : un X-Forwarded-For forgé ne contourne plus la limite d’inscriptions', async () => {
+  const codes = [];
+  for (let i = 0; i < 8; i++) {
+    const r = await api('/auth/register', { method: 'POST', headers: { 'X-Forwarded-For': `10.9.9.${i}` },
+      body: { username: `xff${i}`, email: `xff${i}@poke.test`, password: 'motdepasse9' } });
+    codes.push(r.status);
+  }
+  assert.ok(codes.includes(429), `toujours limité malgré la rotation d'adresse : ${codes}`);
+  // Le même en-tête venant de HAProxy (secret correct) est bien pris en compte.
+  const ok = await api('/auth/register', { method: 'POST', headers: viaProxy('203.0.113.7'),
+    body: { username: 'viaproxy', email: 'viaproxy@poke.test', password: 'motdepasse9' } });
+  assert.equal(ok.status, 200, JSON.stringify(ok.data));
+});
+
+test('pentest : un tiers ne peut plus bloquer la connexion du vrai titulaire', async () => {
+  await api('/admin/settings', { method: 'POST', token: admin, body: { emailVerification: false } });
+  const reg = await api('/auth/register', { method: 'POST', headers: viaProxy('203.0.113.50'),
+    body: { username: 'victime', email: 'victime@poke.test', password: 'bon-mot-de-passe' } });
+  assert.equal(reg.status, 200, JSON.stringify(reg.data));
+  // L'attaquant (une adresse) épuise ses essais, par pseudo puis par email.
+  for (let i = 0; i < 6; i++) {
+    await api('/auth/login', { method: 'POST', headers: viaProxy('198.51.100.66'), body: { login: i % 2 ? 'victime' : 'victime@poke.test', password: 'faux' } });
+  }
+  const att = await api('/auth/login', { method: 'POST', headers: viaProxy('198.51.100.66'), body: { login: 'victime', password: 'bon-mot-de-passe' } });
+  assert.equal(att.status, 429, 'l’attaquant est bloqué');
+  // Le titulaire, depuis sa propre connexion, se connecte normalement.
+  const me = await api('/auth/login', { method: 'POST', headers: viaProxy('192.0.2.10'), body: { login: 'victime@poke.test', password: 'bon-mot-de-passe' } });
+  assert.equal(me.status, 200, JSON.stringify(me.data));
 });

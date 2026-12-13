@@ -1,4 +1,5 @@
 // Petits outils HTTP communs.
+import { timingSafeEqual } from 'node:crypto';
 import { config } from './config.js';
 
 export class HttpError extends Error {
@@ -39,13 +40,23 @@ export async function readJson(req, limit) {
   }
 }
 
-/** Adresse IP du client (derrière HAProxy : premier élément de X-Forwarded-For). */
+const fromProxy = (req) => {
+  if (!config.proxySecret) return false;
+  const got = Buffer.from(String(req.headers['x-proxy-secret'] || ''));
+  const want = Buffer.from(config.proxySecret);
+  return got.length === want.length && timingSafeEqual(got, want);
+};
+
+/**
+ * Adresse IP du client. X-Forwarded-For n'est utilisé que pour une requête passée par HAProxy
+ * (secret partagé) ; HAProxy le remplace par l'adresse réelle du visiteur (CF-Connecting-IP).
+ */
 export function clientIp(req) {
-  if (config.trustProxy) {
-    const fwd = String(req.headers['x-forwarded-for'] || '').split(',')[0].trim();
+  if (fromProxy(req)) {
+    const fwd = String(req.headers['x-forwarded-for'] || '').split(',').map((s) => s.trim()).filter(Boolean).pop();
     if (fwd) return fwd;
   }
-  return req.socket.remoteAddress || '?';
+  return String(req.socket.remoteAddress || '?').replace(/^::ffff:/, '');
 }
 
 export function bearer(req) {

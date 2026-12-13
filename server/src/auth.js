@@ -96,6 +96,7 @@ async function sendVerification(user, email) {
 export async function register(req, { username, email, password, invite }) {
   const ip = clientIp(req);
   if (!(await throttle(`register:${ip}`, 5, 3600))) throw new HttpError(429, 'throttled', 'Trop d’inscriptions depuis cette connexion. Réessaie dans une heure.');
+  if (!(await throttle('register:all', config.registerGlobalHourly, 3600))) throw new HttpError(429, 'throttled', 'Beaucoup d’inscriptions en ce moment. Réessaie dans un moment.');
   validateUsername(username);
   email = normEmail(email);
   validateEmail(email);
@@ -112,10 +113,19 @@ export async function register(req, { username, email, password, invite }) {
     }
   }
   if (await one('SELECT 1 FROM users WHERE lower(username) = lower($1)', [username])) throw new HttpError(409, 'taken', 'Ce pseudo est déjà pris');
-  if (await one('SELECT 1 FROM users WHERE lower(email) = $1', [email])) throw new HttpError(409, 'email_taken', 'Un compte existe déjà avec cet email. Connecte-toi ou utilise « Mot de passe oublié ».');
 
   // Vérification de l'email désactivable dans l'administration (réglage lu à chaud, sans redémarrage).
   const skipVerify = isFirst || settings.email_verification === 'off';
+  const existing = await one('SELECT * FROM users WHERE lower(email) = $1', [email]);
+  if (existing) {
+    // Même réponse qu'une inscription réussie (on ne révèle pas qui a un compte) ; le vrai titulaire est
+    // prévenu par email. Sans vérification d'email (tests), pas d'autre choix que de refuser.
+    if (skipVerify) throw new HttpError(409, 'email_taken', 'Un compte existe déjà avec cet email. Connecte-toi ou utilise « Mot de passe oublié ».');
+    if (await throttle(`exists:u${existing.id}`, 2, 3600)) {
+      await mail.sendAlreadyRegistered(email, existing.username, `${config.appUrl}/#/settings`).catch((err) => console.error('[mail]', err.message));
+    }
+    return { pending: true, email };
+  }
   const p = await newPasswordFields(password);
   const user = await one(
     `INSERT INTO users (username, email, email_verified_at, pass_hash, salt, iterations, is_admin)
@@ -162,18 +172,25 @@ export async function login(req, { login, username, password }) {
   login = String(login ?? username ?? '').trim();
   if (!login || typeof password !== 'string') throw new HttpError(400, 'bad_request', 'Identifiant et mot de passe requis');
   const ip = clientIp(req);
-  const key = `login:${login.toLowerCase()}`;
   if (!(await throttle(`loginip:${ip}`, 30, 900))) throw new HttpError(429, 'locked', 'Trop d’essais depuis cette connexion. Réessaie dans 15 minutes.');
-  const { n } = await one('SELECT COUNT(*)::int AS n FROM throttle WHERE key = $1 AND at > now() - interval \'15 minutes\'', [key]);
-  if (n >= 5) throw new HttpError(429, 'locked', 'Trop d’essais. Réessaie dans 15 minutes.');
 
+  // Compteurs d'échecs par compte (pseudo et email partagent le même) :
+  //  - par compte ET par adresse : 5 essais / 15 min, ne bloque que l'adresse qui se trompe ;
+  //  - par compte, toutes adresses : 50 / 15 min, garde-fou contre une attaque distribuée.
+  // Un tiers ne peut donc plus bloquer le vrai titulaire en tapant de faux mots de passe.
   const user = await findByLogin(login);
+  const acct = user ? `u${user.id}` : `x:${login.toLowerCase()}`;
+  const keyIp = `login:${acct}:${ip}`;
+  const keyAll = `loginall:${acct}`;
+  const recent = async (k) => (await one('SELECT COUNT(*)::int AS n FROM throttle WHERE key = $1 AND at > now() - interval \'15 minutes\'', [k])).n;
+  if ((await recent(keyIp)) >= 5 || (await recent(keyAll)) >= 50) throw new HttpError(429, 'locked', 'Trop d’essais. Réessaie dans 15 minutes.');
+
   const ok = user && timingSafeEqual(await hashPassword(password, user.salt, user.iterations), user.pass_hash);
   if (!ok) {
-    await query('INSERT INTO throttle (key) VALUES ($1)', [key]);
+    await query('INSERT INTO throttle (key) VALUES ($1), ($2)', [keyIp, keyAll]);
     throw new HttpError(401, 'bad_login', 'Identifiant ou mot de passe incorrect');
   }
-  await clearThrottle(key);
+  await clearThrottle(keyIp);
   if (user.disabled) throw new HttpError(403, 'disabled', 'Ce compte est désactivé. Contacte l’administrateur.');
   if (user.email && !user.email_verified_at && (await getSettings()).email_verification !== 'off') {
     throw new HttpError(403, 'unverified', `Confirme d’abord ton adresse : un lien a été envoyé à ${user.email}.`, { email: user.email });

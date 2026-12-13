@@ -198,7 +198,8 @@ export async function testService(user, { what }) {
     } catch (err) {
       if (err instanceof Anthropic.AuthenticationError) throw new HttpError(400, 'bad_key', 'Clé Anthropic refusée (invalide ou révoquée)');
       if (err instanceof Anthropic.PermissionDeniedError) throw new HttpError(400, 'bad_key', 'Clé valide mais sans accès au modèle Claude Haiku 5.5');
-      throw new HttpError(502, 'api_error', `Anthropic injoignable : ${err.message}`);
+      console.error('[ia] test de clé', err?.status ?? '', err?.message);
+      throw new HttpError(502, 'api_error', 'Anthropic injoignable depuis le serveur (détails dans le journal)');
     }
   }
   if (what === 'mail') {

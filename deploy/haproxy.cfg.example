@@ -13,8 +13,11 @@ backend be_pokecollec
     http-check expect status 200
     option forwardfor                     # adresse réelle du client (limitation des essais par IP)
     http-request set-header X-Forwarded-Proto https
-    # Derrière Cloudflare : l'IP du visiteur est dans CF-Connecting-IP.
+    # Derrière Cloudflare : l'IP du visiteur est dans CF-Connecting-IP (n'accepter que les IP de Cloudflare).
     http-request set-header X-Forwarded-For %[req.hdr(CF-Connecting-IP)] if { req.hdr(CF-Connecting-IP) -m found }
+    http-request set-header X-Forwarded-For %[src] unless { req.hdr(CF-Connecting-IP) -m found }
+    # Prouve à PokeCollec que la requête vient de HAProxy : même valeur que PROXY_SECRET dans pokecollec.env.
+    http-request set-header X-Proxy-Secret METTRE_ICI_PROXY_SECRET
     timeout server 120s                   # analyse IA (pré-grading) : jusqu'à ~60 s
     # Une instance ; décommenter la 2e pour répartir la charge (POKECOLLEC_PUBLISH=3005).
     server pokecollec1 127.0.0.1:3004 check inter 10s fall 3 rise 2

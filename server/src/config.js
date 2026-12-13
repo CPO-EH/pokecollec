@@ -13,8 +13,12 @@ export const config = {
   appUrl: (env.APP_URL || 'http://localhost:3004').replace(/\/+$/, ''),
   // Dossier des fichiers de l'appli (index.html, js/, css/…).
   publicDir: env.PUBLIC_DIR || path.resolve(here, '../..'),
-  // Derrière HAProxy : l'adresse du client est dans X-Forwarded-For.
-  trustProxy: env.TRUST_PROXY !== '0',
+  // Derrière HAProxy : X-Forwarded-For n'est cru que si la requête porte aussi X-Proxy-Secret = PROXY_SECRET
+  // (posé par HAProxy). Sans secret, ou en accès direct, on prend l'adresse de la connexion : un client
+  // ne peut donc plus choisir l'adresse vue par les limites d'essais.
+  proxySecret: env.PROXY_SECRET || '',
+  // Inscriptions au total par heure, toutes adresses confondues (garde-fou contre la création de comptes en masse).
+  registerGlobalHourly: int(env.REGISTER_GLOBAL_HOURLY, 100),
   // Autres sites autorisés à appeler l'API (ex. l'ancienne adresse GitHub Pages pendant la transition).
   allowedOrigins: (env.ALLOWED_ORIGINS || '').split(',').map((s) => s.trim()).filter(Boolean),
 

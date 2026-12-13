@@ -68,6 +68,15 @@ export function sendVerify(to, username, url) {
   ));
 }
 
+export function sendAlreadyRegistered(to, username, url) {
+  return send(to, 'Tu as déjà un compte PokeCollec', layout(
+    `Bonjour ${username},`,
+    'Quelqu’un (peut-être toi) a essayé de créer un compte PokeCollec avec cette adresse, mais tu en as déjà un. Connecte-toi avec ton pseudo ou ton email ; en cas d’oubli, utilise « Mot de passe oublié ».',
+    'Ouvrir PokeCollec', url,
+    'Si ce n’était pas toi, tu peux ignorer cet email : rien n’a été modifié.',
+  ));
+}
+
 export function sendTest(to) {
   return send(to, 'Test d’envoi – PokeCollec', layout(
     'Les emails fonctionnent ✓',
