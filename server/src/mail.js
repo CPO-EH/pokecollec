@@ -60,7 +60,7 @@ async function send(to, subject, body) {
 }
 
 export function sendVerify(to, username, url) {
-  return send(to, 'Confirme ton adresse email – PokeCollec', layout(
+  return send(to, 'PokeCollec : confirme ton adresse email', layout(
     `Bienvenue ${username} !`,
     'Confirme ton adresse email pour activer ton compte PokeCollec.',
     'Confirmer mon adresse', url,
@@ -78,7 +78,7 @@ export function sendAlreadyRegistered(to, username, url) {
 }
 
 export function sendTest(to) {
-  return send(to, 'Test d’envoi – PokeCollec', layout(
+  return send(to, 'PokeCollec : test d’envoi', layout(
     'Les emails fonctionnent ✓',
     'Cet email de test a été envoyé depuis l’administration de PokeCollec.',
     'Ouvrir PokeCollec', config.appUrl,
@@ -87,7 +87,7 @@ export function sendTest(to) {
 }
 
 export function sendReset(to, username, url) {
-  return send(to, 'Nouveau mot de passe – PokeCollec', layout(
+  return send(to, 'PokeCollec : nouveau mot de passe', layout(
     `Bonjour ${username},`,
     'Tu as demandé à changer ton mot de passe PokeCollec.',
     'Choisir un nouveau mot de passe', url,

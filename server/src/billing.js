@@ -45,7 +45,7 @@ export async function checkout(user, { offer: offerId }) {
     'line_items[0][quantity]': '1',
     'line_items[0][price_data][currency]': o.currency,
     'line_items[0][price_data][unit_amount]': String(o.price_cents),
-    'line_items[0][price_data][product_data][name]': `PokeCollec – ${o.name}`,
+    'line_items[0][price_data][product_data][name]': `PokeCollec : ${o.name}`,
     'line_items[0][price_data][product_data][description]': o.description || o.name,
   });
   await query('INSERT INTO payments (id, user_id, offer_id, amount_cents, currency, status) VALUES ($1, $2, $3, $4, $5, \'pending\')',
