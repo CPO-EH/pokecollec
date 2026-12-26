@@ -1047,10 +1047,23 @@ async function refreshPrices(items) {
   renderCollection();
 }
 
+/** Cote d'une carte de la collection (bloc réaffiché seul après actualisation). */
+function entryPriceHtml(e) {
+  const gain = e.price && e.buyPrice != null && e.price.currency === 'EUR' ? (e.price.value - e.buyPrice) * e.qty : null;
+  // Cartes manuelles et estimations gradées : valeur saisie à la main, rien à actualiser.
+  const auto = !e.custom && e.grading?.value == null;
+  return `
+    <div class="price-main big"><small>Cote unitaire${e.price ? ' · ' + e.price.source : ''}</small><strong>${e.price ? money(e.price.value, e.price.currency) : '-'}</strong>
+      ${e.qty > 1 && e.price ? `<small>Total ×${e.qty} : ${money(e.price.value * e.qty, e.price.currency)}</small>` : ''}
+      ${gain != null ? `<small class="${gain >= 0 ? 'pos' : 'neg'}">${gain >= 0 ? '+' : ''}${money(gain)} vs achat</small>` : ''}
+    </div>
+    ${auto ? '<button type="button" class="btn small ghost" id="recheckBtn">↻ Actualiser la cote</button>' : ''}
+    <p class="muted small">Ajoutée le ${dateFr(e.addedAt)}${e.price?.updated ? ` · cote du ${dateFr(e.price.updated)}` : ''}</p>`;
+}
+
 async function showEntry(uid) {
   const e = await db.get(uid);
   if (!e) return;
-  const gain = e.price && e.buyPrice != null && e.price.currency === 'EUR' ? (e.price.value - e.buyPrice) * e.qty : null;
   const body = openSheet(`
     <div class="detail">
       <div class="detail-media">
@@ -1065,11 +1078,7 @@ async function showEntry(uid) {
         ${e.grading ? `<p><span class="grade-badge big">🏅 ${esc(grading.gradeLabel(e.grading, { withMention: true }))}</span></p>` : ''}
         <p class="muted">${esc(e.setName)} · n° ${esc(numLabel(e))}${e.gem ? ' · ' + esc(e.rarity) : ''}</p>
         <p class="tags"><span class="badge">${api.LANGS[e.lang]?.flag ?? ''} ${api.LANGS[e.lang]?.label ?? e.lang}</span>${e.rarity ? `<span class="badge">${esc(e.rarity)}</span>` : ''}</p>
-        <div class="price-main big"><small>Cote unitaire${e.price ? ' · ' + e.price.source : ''}</small><strong>${e.price ? money(e.price.value, e.price.currency) : '-'}</strong>
-          ${e.qty > 1 && e.price ? `<small>Total ×${e.qty} : ${money(e.price.value * e.qty, e.price.currency)}</small>` : ''}
-          ${gain != null ? `<small class="${gain >= 0 ? 'pos' : 'neg'}">${gain >= 0 ? '+' : ''}${money(gain)} vs achat</small>` : ''}
-        </div>
-        <p class="muted small">Ajoutée le ${dateFr(e.addedAt)}${e.price?.updated ? ` · cote du ${dateFr(e.price.updated)}` : ''}</p>
+        <div id="entryPrice">${entryPriceHtml(e)}</div>
         ${e.custom || e.lang.startsWith('zh') ? chinaLinks(e) : ''}
       </div>
     </div>
@@ -1096,6 +1105,32 @@ async function showEntry(uid) {
       </div>
       <button type="button" class="btn danger" id="delBtn">Retirer de la collection</button>
     </form>`);
+
+  // Actualisation de la cote de cette carte seule (le formulaire en cours de saisie n'est pas touché).
+  const bindRecheck = () => {
+    const btn = $('#recheckBtn', body);
+    if (!btn) return;
+    btn.onclick = async () => {
+      btn.disabled = true;
+      btn.textContent = 'Actualisation…';
+      const old = e.price;
+      try {
+        const card = await api.getFreshCard(e.lang, e.cardId);
+        const price = card && api.priceOf(card, e.variant);
+        if (price) {
+          e.price = price;
+          await account.saveEntry(e);
+          const same = old && old.currency === price.currency && old.value === price.value;
+          toast(same ? `Cote inchangée : ${money(price.value, price.currency)}`
+            : `Nouvelle cote : ${money(price.value, price.currency)}${old ? ` (avant : ${money(old.value, old.currency)})` : ''}`, 'ok');
+          if (currentRoute() === 'collection') renderCollection();
+        } else toast(`Pas de cote disponible pour cette carte${old ? ', l\'ancienne est gardée' : ''}.`, 'warn');
+      } catch (err) { toast(err.message, 'warn'); }
+      $('#entryPrice', body).innerHTML = entryPriceHtml(e);
+      bindRecheck();
+    };
+  };
+  bindRecheck();
 
   const form = $('#editForm', body);
   grading.bindForm(form);

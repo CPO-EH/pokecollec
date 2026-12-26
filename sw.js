@@ -1,5 +1,5 @@
 // Service worker : app shell hors-ligne + cache des images et réponses API.
-const VERSION = 'v37';
+const VERSION = 'v38';
 const SHELL = `shell-${VERSION}`;
 const RUNTIME = `runtime-${VERSION}`;
 const SHELL_FILES = [
@@ -68,6 +68,7 @@ async function networkFirst(req, cacheName = RUNTIME) {
     if (res.ok) cache.put(req, res.clone());
     return res;
   } catch (err) {
+    if (req.cache === 'reload') throw err; // actualisation demandée : pas de vieille copie
     const hit = await cache.match(req, { ignoreSearch: cacheName === SHELL });
     if (hit) return hit;
     if (req.mode === 'navigate') return cache.match('index.html');

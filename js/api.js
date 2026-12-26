@@ -29,10 +29,10 @@ export const clearCache = () => memo.clear();
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 
 /** Requête TCGdex, réessayée en cas de coupure réseau ou de serveur saturé (fréquent en 4G sur iPhone). */
-async function fetchJson(url) {
+async function fetchJson(url, options) {
   for (let attempt = 0; ; attempt++) {
     try {
-      const r = await fetch(url);
+      const r = await fetch(url, options);
       if (r.status === 404) return null;
       if ((r.status === 429 || r.status >= 500) && attempt < 2) { await wait(600 * (attempt + 1)); continue; }
       if (!r.ok) throw new Error(`TCGdex HTTP ${r.status}`);
@@ -71,6 +71,14 @@ export async function getSeriesWithSets(lang) {
     .sort((a, b) => (b.releaseDate || '').localeCompare(a.releaseDate || ''));
 }
 export const getCard = (lang, id) => get(`/${lang}/cards/${encodeURIComponent(id)}`);
+
+/** Fiche relue à la source, pour une cote à jour : ni mémoire, ni copie hors ligne (échoue sans réseau). */
+export async function getFreshCard(lang, id) {
+  const path = `/${lang}/cards/${encodeURIComponent(id)}`;
+  const card = await fetchJson(BASE + path, { cache: 'reload' });
+  if (card) memo.set(path, Promise.resolve(card));
+  return card;
+}
 
 export async function searchCards(lang, name, limit = 0) {
   const q = `/${lang}/cards?name=${encodeURIComponent(name)}${limit ? `&pagination:itemsPerPage=${limit}` : ''}`;
